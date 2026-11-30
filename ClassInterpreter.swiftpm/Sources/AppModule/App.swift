@@ -6,6 +6,7 @@ struct ClassInterpreterApp: App {
     @StateObject private var store: Store
     @StateObject private var translator: TranslationService
     @StateObject private var live: LiveController
+    @StateObject private var library = LibraryStore()
 
     init() {
         let store = Store()
@@ -14,8 +15,8 @@ struct ClassInterpreterApp: App {
         _translator = StateObject(wrappedValue: translator)
         _live = StateObject(wrappedValue: LiveController(store: store, translator: translator))
         if Demo.screen != nil { Demo.seed(store) }
-        RecordingUploader.shared.onFinish = { [weak store] id, ok, message in
-            MainActor.assumeIsolated { store?.uploadFinished(id, ok: ok, message: message) }
+        RecordingUploader.shared.onFinish = { [weak store] id, ok, message, lesson in
+            MainActor.assumeIsolated { store?.uploadFinished(id, ok: ok, message: message, lesson: lesson) }
         }
         RecordingUploader.shared.wake()
     }
@@ -26,8 +27,8 @@ struct ClassInterpreterApp: App {
                 .environmentObject(store)
                 .environmentObject(translator)
                 .environmentObject(live)
-                .preferredColorScheme(.dark)
-                .tint(Theme.accent)
+                .environmentObject(library)
+                .preferredColorScheme(.light)
         }
     }
 }
@@ -36,6 +37,7 @@ struct RootView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var translator: TranslationService
     @EnvironmentObject var live: LiveController
+    @EnvironmentObject var library: LibraryStore
 
     var body: some View {
         HomeView()
@@ -44,8 +46,8 @@ struct RootView: View {
                     .environmentObject(store)
                     .environmentObject(translator)
                     .environmentObject(live)
+                    .environmentObject(library)
                     .preferredColorScheme(.dark)
-                    .tint(Theme.accent)
                     .interactiveDismissDisabled()
             }
             // 整个 App 只有这一个翻译会话；第一次用某对语言时，系统会在这里弹出下载提示
@@ -53,6 +55,7 @@ struct RootView: View {
                 await translator.serve(session)
             }
             .task {
+                if Demo.screen != nil { Demo.seedLibrary(library) }
                 if Demo.screen == "live" {
                     live.showDemo(Demo.liveSession(), source: "다음 주까지 교재 3장을 읽어 오시고",
                                   target: "下周之前请读完教材第三章，", elapsed: 754)
@@ -84,8 +87,6 @@ struct ShareItems: Identifiable {
 
 extension View {
     func panel() -> some View {
-        self.padding(16)
-            .background(Theme.panel, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line, lineWidth: 1))
+        self.roomGlass(16)
     }
 }

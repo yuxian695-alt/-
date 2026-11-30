@@ -85,6 +85,23 @@ enum LocalAI {
         throw Failure.unavailable("需要 iPadOS 26 以上的 Apple 智能。")
     }
 
+    /// “问 AI”：根据这节课的概括和字幕回答一个问题。
+    static func answer(_ question: String, summary: String, lines: [String]) async throws -> String {
+        let usable = lines.filter { !$0.isEmpty }
+        guard !usable.isEmpty || !summary.isEmpty else { throw Failure.empty }
+        if let why = unavailableReason { throw Failure.unavailable(why) }
+        #if canImport(FoundationModels) && compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let context = String(summary.prefix(1500)) + "\n\n字幕摘录：\n" + (TextTools.chunks(usable, maxChars: 2200).first ?? "")
+            return try await ask("""
+            你是认真负责的大学助教。根据下面这节课的概括和字幕，用简体中文回答学生的问题。
+            字幕里没有的就直说“这节课没讲到”，不要编造。控制在 200 字以内。
+            """, context + "\n\n学生的问题：" + question)
+        }
+        #endif
+        throw Failure.unavailable("需要 iPadOS 26 以上的 Apple 智能。")
+    }
+
     #if canImport(FoundationModels) && compiler(>=6.2)
     @available(iOS 26.0, *)
     private static func ask(_ instructions: String, _ text: String) async throws -> String {

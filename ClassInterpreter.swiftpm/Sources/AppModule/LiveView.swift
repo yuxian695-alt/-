@@ -41,13 +41,25 @@ struct LiveView: View {
                 ProgressView("正在保存最后几句…").foregroundStyle(Theme.ink)
                 Spacer()
             default:
-                LinesView(lines: live.current?.lines ?? [], fontSize: fontSize, showSource: showSource) { id in
-                    live.toggleStar(id)
+                GeometryReader { g in
+                    HStack(alignment: .top, spacing: 16) {
+                        VStack(spacing: 0) {
+                            LinesView(lines: live.current?.lines ?? [], fontSize: fontSize, showSource: showSource) { id in
+                                live.toggleStar(id)
+                            }
+                            NowPanel(now: live.now, fontSize: fontSize, showSource: showSource, paused: live.phase == .paused)
+                        }
+                        .roomGlass(20, padding: 0)
+                        if g.size.width >= 1000 {
+                            LiveSide().frame(width: 340)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                 }
-                NowPanel(now: live.now, fontSize: fontSize, showSource: showSource, paused: live.phase == .paused)
             }
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .background(RoomBackground(course: live.current?.course ?? ""))
         .confirmationDialog("下课了吗？", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("结束并保存", role: .destructive) { Task { await live.stop() } }
             Button("继续上课", role: .cancel) {}
@@ -65,17 +77,22 @@ private struct TopBar: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Circle()
-                .fill(live.phase == .paused ? Theme.muted : Theme.rec)
-                .frame(width: 12, height: 12)
-            Text(TextTools.clock(now.elapsed))
-                .font(.title3.monospacedDigit().weight(.semibold))
-                .foregroundStyle(Theme.ink)
+            CourseCover(name: live.current?.course ?? "", size: 48)
             VStack(alignment: .leading, spacing: 2) {
-                Text(live.current?.course.isEmpty == false ? live.current!.course : "未分类")
-                    .font(.callout.weight(.semibold)).foregroundStyle(Theme.ink)
-                Text(engineLine).font(.caption).foregroundStyle(Theme.muted)
+                Text(live.current?.course.isEmpty == false ? live.current!.course : "未归类")
+                    .font(.title3.weight(.bold)).foregroundStyle(.white)
+                Text(engineLine).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
             }
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(live.phase == .paused ? Look.yellow : Look.red)
+                    .frame(width: 10, height: 10)
+                Text(TextTools.clock(now.elapsed))
+                    .font(.title3.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.white.opacity(0.14), in: Capsule())
             Spacer()
             if CaptionPiP.supported {
                 PiPButton(pip: live.pip)
@@ -93,13 +110,14 @@ private struct TopBar: View {
             .disabled(!live.isLive)
             Button { confirmStop = true } label: { Label("结束", systemImage: "stop.fill") }
                 .buttonStyle(.borderedProminent)
-                .tint(Theme.rec)
+                .tint(Look.red)
                 .disabled(!live.isLive)
         }
+        .tint(.white)
+        .roomGlass(20, padding: 10)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Theme.panel)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .padding(.top, 10)
+        .padding(.bottom, 8)
     }
 
     private var engineLine: String {
@@ -197,21 +215,21 @@ struct LineRow: View {
                 Text(TextTools.clock(line.start)).font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
                 if line.starred { Image(systemName: "star.fill").font(.caption).foregroundStyle(Theme.accent) }
             }
-            Text(line.target.isEmpty ? "…" : line.target)
-                .font(.system(size: fontSize, weight: .semibold))
-                .foregroundStyle(highlighted ? Theme.accentSoft : Theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
             if showSource {
                 Text(line.source)
-                    .font(.system(size: max(14, fontSize * 0.62)))
+                    .font(.system(size: max(13, fontSize * (highlighted ? 0.68 : 0.6))))
                     .foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            Text(line.target.isEmpty ? "…" : line.target)
+                .font(.system(size: highlighted ? fontSize * 1.12 : fontSize, weight: .bold))
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, line.starred ? 10 : 0)
+        .padding(.leading, highlighted ? 12 : 0)
         .overlay(alignment: .leading) {
-            if line.starred { Rectangle().fill(Theme.accent).frame(width: 3) }
+            if highlighted { RoundedRectangle(cornerRadius: 2).fill(Look.yellow).frame(width: 4) }
         }
     }
 }
@@ -225,28 +243,32 @@ private struct NowPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Circle().fill(paused ? Theme.muted : Theme.accent).frame(width: 8, height: 8)
-                Text(paused ? "已暂停" : "正在说").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
+                Circle().fill(paused ? Theme.muted : Look.yellow).frame(width: 8, height: 8)
+                Text(paused ? "已暂停" : "正在说").font(.caption.weight(.semibold)).foregroundStyle(Look.yellow)
             }
-            Text(now.target.isEmpty ? (now.source.isEmpty ? " " : "…") : now.target)
-                .font(.system(size: fontSize * 1.1, weight: .bold))
-                .foregroundStyle(Theme.accentSoft)
-                .lineLimit(3)
-                .truncationMode(.head)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if showSource {
-                Text(now.source.isEmpty ? " " : now.source)
-                    .font(.system(size: max(14, fontSize * 0.66)))
-                    .foregroundStyle(Theme.muted)
-                    .lineLimit(2)
+            VStack(alignment: .leading, spacing: 4) {
+                if showSource {
+                    Text(now.source.isEmpty ? " " : now.source)
+                        .font(.system(size: max(14, fontSize * 0.68)))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                        .truncationMode(.head)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Text(now.target.isEmpty ? (now.source.isEmpty ? " " : "…") : now.target)
+                    .font(.system(size: fontSize * 1.15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(3)
                     .truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.leading, 14)
+            .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 2).fill(Look.yellow).frame(width: 4) }
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 14)
         .frame(minHeight: fontSize * 3.6, alignment: .top)
-        .background(Theme.panel)
+        .background(Color.black.opacity(0.18))
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
     }
 }
@@ -269,5 +291,64 @@ private struct PiPButton: View {
             .buttonStyle(.bordered)
             .disabled(!pip.possible && !pip.active)
         }
+    }
+}
+
+
+/// 上课页右侧（iPad 横屏）：重点（加了星标的句子）、概括、笔记
+private struct LiveSide: View {
+    @EnvironmentObject var live: LiveController
+    @State private var tab = "重点"
+    @State private var notes = ""
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                ForEach(["重点", "概括", "笔记"], id: \.self) { t in
+                    Button { tab = t } label: {
+                        Text(t).font(.callout.weight(.semibold))
+                            .foregroundStyle(tab == t ? .black : .white)
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(tab == t ? Color.white : Color.white.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    switch tab {
+                    case "重点":
+                        let starred = (live.current?.lines ?? []).filter(\.starred)
+                        if starred.isEmpty {
+                            Text("点一下左边的字幕就能加星标，老师强调的、要考的句子会收在这里。")
+                                .foregroundStyle(Theme.muted)
+                        }
+                        ForEach(starred) { l in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(TextTools.clock(l.start)).font(.caption.monospacedDigit()).foregroundStyle(Look.yellow)
+                                Text(l.target.isEmpty ? l.source : l.target).font(.callout.weight(.semibold)).foregroundStyle(.white)
+                            }
+                        }
+                    case "概括":
+                        Text(PCConfig.enabled
+                             ? "下课点“结束”后，电脑会用整节录音精翻，并写好概括、重点和思维导图，回首页下拉就能看到。"
+                             : "下课后在记录页点“用本机 AI 概括”。")
+                            .foregroundStyle(Theme.muted)
+                    default:
+                        TextEditor(text: $notes)
+                            .scrollContentBackground(.hidden)
+                            .foregroundStyle(.white)
+                            .frame(minHeight: 300)
+                            .padding(8)
+                            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .roomGlass(20)
+        .onAppear { if !loaded { notes = live.current?.notes ?? ""; loaded = true } }
+        .onChange(of: notes) { _, v in if loaded { live.setNotes(v) } }
     }
 }

@@ -38,11 +38,11 @@ enum Demo {
     @MainActor
     static func seed(_ store: Store) {
         store.courses = [
-            Course(name: "经济学原理", terms: "수요=需求\n공급=供给\n균형 가격=均衡价格\n기회비용=机会成本"),
+            Course(name: "经营学原理", terms: "수요=需求\n공급=供给\n균형 가격=均衡价格\n기회비용=机会成本"),
             Course(name: "宏观经济学", terms: "")
         ]
         let now = Date()
-        var main = session(title: "经济学原理 11月27日 10:30", course: "经济学原理",
+        var main = session(title: "经营学原理 11月30日 10:30", course: "经营学原理",
                            started: now.addingTimeInterval(-3600 * 5), offset: 3912, count: lines.count)
         main.duration = 4520
         main.summary = """
@@ -59,9 +59,54 @@ enum Demo {
         store.sessions = [main, other]
     }
 
+    /// 首页和电脑记录页的示例：和电脑上同名的几门课（数字是示例）
+    @MainActor
+    static func seedLibrary(_ library: LibraryStore) {
+        let courses = [
+            RemoteCourse(id: 3, name: "经营学原理", ko: "경영학원론", lessons: 11),
+            RemoteCourse(id: 2, name: "文化娱乐理解", ko: "문화엔터테인먼트의이해", lessons: 10),
+            RemoteCourse(id: 4, name: "韩国的历史与文化", ko: "한국의역사와문화", lessons: 15),
+            RemoteCourse(id: 1, name: "观光学原理", ko: "관광학원론", lessons: 9),
+            RemoteCourse(id: 0, name: "未归类", lessons: 1)
+        ]
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        func at(_ hoursAgo: Double) -> String { df.string(from: Date().addingTimeInterval(-hoursAgo * 3600)) }
+        let lessons = [
+            RemoteLesson(id: 120, title: "경영학원론 第12周 · 经营战略", course: 3, courseName: "经营学原理", at: at(3), duration: 4380,
+                         summaryStatus: "完成", captions: 642, translated: 642, summaryReady: true),
+            RemoteLesson(id: 119, title: "관광학원론 第12周", course: 1, courseName: "观光学原理", at: at(27), duration: 4820,
+                         summaryStatus: "完成", captions: 701, translated: 698, summaryReady: true),
+            RemoteLesson(id: 118, title: "한국의 역사와 문화 第12周", course: 4, courseName: "韩国的历史与文化", at: at(50), duration: 5040,
+                         summaryStatus: "完成", captions: 733, translated: 733, summaryReady: true),
+            RemoteLesson(id: 117, title: "문화엔터테인먼트의 이해 第11周", course: 2, courseName: "文化娱乐理解", at: at(74), duration: 4510,
+                         summaryStatus: "进行中", captions: 655, translated: 610, summaryReady: false)
+        ]
+        let caps = lines.enumerated().map { n, l in
+            ["i": n, "start": 3912.0 + Double(n) * 6, "end": 3912.0 + Double(n) * 6 + 5, "ko": l.0, "zh": l.1] as [String: Any]
+        }
+        let json: [String: Any] = [
+            "id": 120, "title": "경영학원론 第12周 · 经营战略", "course": 3, "course_name": "经营学原理", "at": at(3), "duration": 4380,
+            "status": "完成", "summary_status": "完成", "captions": caps,
+            "summary": "# 这节课讲了什么\n这节课讲需求和供给怎么决定价格（示例）。\n## 要点\n- 需求法则：价格上涨，需求量减少\n- 供给曲线向右上方倾斜\n- 两条曲线的交点是均衡价格\n## 作业和考试\n- 这部分期中考试一定会考\n- 下周前读完教材第三章",
+            "record": "## 课堂记录\n老师先复习了机会成本，然后讲需求曲线和供给曲线（示例）。",
+            "brief": ["topic": "需求和供给怎么决定市场价格", "points": [
+                ["text": "需求法则：价格上涨，需求量减少", "at": 3924], ["text": "供给曲线向右上方倾斜", "at": 3942],
+                ["text": "两条曲线的交点决定均衡价格（期中必考）", "at": 3948]]],
+            "mindmap": ["title": "需求与供给", "groups": [
+                ["name": "需求", "points": [["text": "需求曲线向右下方倾斜", "at": 3924], ["text": "需求法则", "at": 3936]]],
+                ["name": "供给", "points": [["text": "供给曲线向右上方倾斜", "at": 3942]]],
+                ["name": "均衡价格", "points": [["text": "两条曲线的交点", "at": 3948], ["text": "期中必考", "at": 3954]]]]]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: json),
+              let detail = try? JSONDecoder().decode(RemoteLessonDetail.self, from: data) else { return }
+        library.showDemo(courses: courses, lessons: lessons, detail: detail)
+    }
+
     /// 上课界面的示例：老师正在讲下一句
     static func liveSession() -> ClassSession {
-        var s = session(id: UUID(), title: "经济学原理 示例", course: "经济学原理", started: Date(), offset: 690, count: lines.count)
+        var s = session(id: UUID(), title: "经营学原理 示例", course: "经营学原理", started: Date(), offset: 690, count: lines.count)
         s.duration = 0
         return s
     }

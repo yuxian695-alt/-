@@ -40,7 +40,7 @@ for f in $(find ~/Library/Logs/DiagnosticReports -iname "*ClassInterpreter*" 2>/
   echo "== 崩溃报告 $f"; head -80 "$f"
 done
 
-for screen in home live detail; do
+for screen in home live detail remote; do
   xcrun simctl terminate "$udid" "$bid" >/dev/null 2>&1 || true
   xcrun simctl launch "$udid" "$bid" -demo "$screen"
   sleep 12

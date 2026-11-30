@@ -29,9 +29,13 @@ struct DetailView: View {
                 Text("这节课的记录已经删除。").foregroundStyle(Theme.muted)
             }
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .background(RoomBackground(course: session?.course ?? ""))
+        .environment(\.colorScheme, .dark)
+        .tint(.white)
         .navigationTitle(session?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .searchable(text: $query, prompt: "搜索原文或译文")
         .toolbar { toolbar }
         .sheet(item: $share) { ShareSheet(items: $0.urls) }
@@ -77,6 +81,14 @@ struct DetailView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 16) {
+                        CourseCover(name: s.course, size: 72)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(s.course.isEmpty ? "未归类" : s.course).font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.8))
+                            Text(s.title).font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
+                            if let note = s.pcNote { Text(note).font(.footnote).foregroundStyle(.white.opacity(0.7)) }
+                        }
+                    }
                     info(s)
                     summaryCard(s)
                     notesCard(s)

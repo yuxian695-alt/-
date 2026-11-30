@@ -155,7 +155,7 @@ struct CourseEditor: View {
                 Section("示例") {
                     Text("수요=需求\n공급=供给\n한계효용=边际效用\nGDP=国内生产总值")
                         .font(.callout.monospaced())
-                        .foregroundStyle(Theme.muted)
+                        .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
                 Section("已识别 \(TextTools.parseTerms(store.courses[i].terms).count) 条") {
@@ -163,7 +163,7 @@ struct CourseEditor: View {
                         HStack {
                             Text(t.source)
                             Spacer()
-                            Text(t.target.isEmpty ? "（只提示识别）" : t.target).foregroundStyle(Theme.muted)
+                            Text(t.target.isEmpty ? "（只提示识别）" : t.target).foregroundStyle(.secondary)
                         }
                     }
                 }

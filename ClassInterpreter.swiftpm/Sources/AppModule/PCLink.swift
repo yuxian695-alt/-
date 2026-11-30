@@ -352,10 +352,12 @@ final class PCLink: ObservableObject {
 }
 
 /// 下课后把整节录音传给电脑。用系统的后台上传：切到别的 App、锁屏也会继续传。
-final class RecordingUploader: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class RecordingUploader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     static let shared = RecordingUploader()
-    /// 主线程上调用：(课堂 id, 成功?, 说明)
-    var onFinish: ((UUID, Bool, String) -> Void)?
+    /// 主线程上调用：(课堂 id, 成功?, 说明, 电脑上的记录编号)
+    var onFinish: ((UUID, Bool, String, Int?) -> Void)?
+    private var replies: [Int: Data] = [:]
+    private let lock = NSLock()
 
     private lazy var session: URLSession = {
         let c = URLSessionConfiguration.background(withIdentifier: "app.xiaobawang.classinterpreter.upload")
@@ -385,8 +387,15 @@ final class RecordingUploader: NSObject, URLSessionTaskDelegate, @unchecked Send
         return nil
     }
 
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock(); replies[dataTask.taskIdentifier, default: Data()].append(data); lock.unlock()
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock(); let reply = replies.removeValue(forKey: task.taskIdentifier); lock.unlock()
         guard let s = task.taskDescription, let id = UUID(uuidString: s) else { return }
+        let json = reply.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        let lesson = (json?["lesson"] as? Int) ?? (json?["lesson"] as? NSNumber)?.intValue
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("upload-\(s).m4a"))
         let code = (task.response as? HTTPURLResponse)?.statusCode ?? 0
         let ok = error == nil && code == 200
@@ -394,6 +403,6 @@ final class RecordingUploader: NSObject, URLSessionTaskDelegate, @unchecked Send
         if ok { message = "已传到电脑" }
         else if let error { message = "没传完：\(error.localizedDescription)" }
         else { message = PCError.http(code, "").localizedDescription }
-        DispatchQueue.main.async { self.onFinish?(id, ok, message) }
+        DispatchQueue.main.async { self.onFinish?(id, ok, message, lesson) }
     }
 }

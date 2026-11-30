@@ -444,6 +444,12 @@ final class LiveController: ObservableObject {
         }
     }
 
+    /// 上课时记的笔记（和课后记录页的“我的笔记”是同一份）
+    func setNotes(_ text: String) {
+        current?.notes = text
+        dirty = true
+    }
+
     func toggleStar(_ id: UUID) {
         guard let i = current?.lines.firstIndex(where: { $0.id == id }) else { return }
         current?.lines[i].starred.toggle()
@@ -464,6 +470,7 @@ final class LiveController: ObservableObject {
             status = "正在把最后的声音传给电脑…"
             pcGotAll = await pc.finish()
             current?.pcSession = pc.session
+            if let lesson = pc.lesson { current?.pcLesson = lesson }
         }
         let deadline = Date().addingTimeInterval(8)
         while inFlight > 0 && Date() < deadline {

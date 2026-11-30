@@ -39,8 +39,12 @@ struct ClassSession: Identifiable, Codable, Equatable {
     /// 录音在电脑上的状态：received 电脑实时收全了 / pending 等着传 / uploading 正在传 / uploaded 已传 / failed 传失败
     var pcState: String? = nil
     var pcNote: String? = nil
+    /// 电脑上这节课的记录编号（下课时电脑回的，或录音传上去后电脑回的）
+    var pcLesson: Int? = nil
 
     var needsUpload: Bool { pcState == "pending" || pcState == "failed" }
+    /// 电脑上已经有这节课了：首页就从电脑的列表里显示它，不再单独列
+    var onPC: Bool { pcLesson != nil || pcState == "received" || pcState == "uploaded" }
 
     var medianLag: Double? { TextTools.median(lines.compactMap { $0.lag }) }
 }
@@ -123,6 +127,16 @@ final class Store: ObservableObject {
 
     // MARK: 传到电脑
 
+    /// 还没到电脑上的课（首页“还没传到电脑”）
+    var localOnly: [ClassSession] { sessions.filter { !$0.onPC } }
+
+    /// 电脑上第 lesson 节课对应的 iPad 记录（有录音可以回听、有星标和笔记）
+    func local(forLesson lesson: RemoteLesson) -> ClassSession? {
+        if let s = sessions.first(where: { $0.pcLesson == lesson.id }) { return s }
+        guard let at = lesson.date else { return nil }
+        return sessions.first { $0.pcLesson == nil && $0.onPC && abs($0.started.timeIntervalSince(at)) < 240 }
+    }
+
     /// 录音还没到电脑上的课
     var pendingPC: [ClassSession] { sessions.filter { $0.needsUpload || $0.pcState == "uploading" } }
 
@@ -150,9 +164,10 @@ final class Store: ObservableObject {
         save(s)
     }
 
-    func uploadFinished(_ id: UUID, ok: Bool, message: String) {
+    func uploadFinished(_ id: UUID, ok: Bool, message: String, lesson: Int? = nil) {
         guard var s = sessions.first(where: { $0.id == id }) else { return }
         s.pcState = ok ? "uploaded" : "failed"
+        if let lesson { s.pcLesson = lesson }
         s.pcNote = ok ? "录音已传到电脑，电脑会自动精翻和整理" : message
         save(s)
     }
@@ -263,12 +278,13 @@ enum Prefs {
 
 enum Theme {
     static let bg = Color(red: 0.055, green: 0.055, blue: 0.06)
-    static let panel = Color(red: 0.16, green: 0.14, blue: 0.11).opacity(0.7)
-    static let line = Color(red: 1.0, green: 0.8, blue: 0.55).opacity(0.14)
-    static let accent = Color(red: 1.0, green: 0.698, blue: 0.247)          // #FFB23F 琥珀金
-    static let accentSoft = Color(red: 1.0, green: 0.816, blue: 0.541)      // #FFD08A
-    static let ink = Color(red: 0.957, green: 0.937, blue: 0.902)           // #F4EFE6
-    static let muted = Color(red: 0.70, green: 0.67, blue: 0.62)
+    // 1.2 起上课页和记录页铺课程色，面板是半透明白玻璃
+    static let panel = Color.white.opacity(0.12)
+    static let line = Color.white.opacity(0.18)
+    static let accent = Color(red: 1.0, green: 0.824, blue: 0.247)          // #FFD23F 黄（当前句、星标）
+    static let accentSoft = Color(red: 1.0, green: 0.898, blue: 0.541)      // #FFE58A
+    static let ink = Color.white
+    static let muted = Color.white.opacity(0.68)
     static let ok = Color(red: 0.608, green: 0.890, blue: 0.541)            // #9BE38A
     static let warn = Color(red: 1.0, green: 0.541, blue: 0.361)            // #FF8A5C
     static let rec = Color(red: 1.0, green: 0.357, blue: 0.29)              // #FF5B4A

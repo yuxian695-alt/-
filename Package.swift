@@ -10,7 +10,7 @@ let package = Package(
     targets: [
         .target(name: "Core",
                 path: "ClassInterpreter.swiftpm/Sources/AppModule",
-                sources: ["TextTools.swift", "GainControl.swift"]),
+                sources: ["TextTools.swift", "GainControl.swift", "CourseLook.swift"]),
         .testTarget(name: "CoreTests", dependencies: ["Core"], path: "Tests/CoreTests")
     ]
 )
