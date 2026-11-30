@@ -212,7 +212,7 @@ struct HomeView: View {
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 16) {
                 WeekRings(listen: weekSeconds / (8 * 3600), summary: w.isEmpty && weekLocal.isEmpty ? 0 : summed,
-                          translated: translated, listenText: Self.hoursText(weekSeconds))
+                          translated: translated, listenText: String(format: "%.1f / 8 小时", weekSeconds / 3600))
                     .frame(maxWidth: .infinity)
                 semester.frame(maxWidth: .infinity)
                 WordsCard(words: words).frame(maxWidth: .infinity)
@@ -220,7 +220,7 @@ struct HomeView: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(minWidth: 720)
             VStack(spacing: 14) {
-                WeekRings(listen: weekSeconds / (8 * 3600), summary: summed, translated: translated, listenText: Self.hoursText(weekSeconds))
+                WeekRings(listen: weekSeconds / (8 * 3600), summary: summed, translated: translated, listenText: String(format: "%.1f / 8 小时", weekSeconds / 3600))
                 semester
                 WordsCard(words: words)
             }
@@ -503,7 +503,7 @@ private struct WeekRings: View {
             .frame(width: 124, height: 124)
             VStack(alignment: .leading, spacing: 8) {
                 Text("本周").font(.headline).foregroundStyle(.white)
-                legend(Look.ringRed, "听课", listenText + " / 8 小时")
+                legend(Look.ringRed, "听课", listenText)
                 legend(Look.ringGreen, "已概括", "\(Int((summary * 100).rounded()))%")
                 legend(Look.ringBlue, "已翻译", "\(Int((translated * 100).rounded()))%")
             }

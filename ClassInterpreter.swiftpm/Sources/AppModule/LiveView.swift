@@ -80,9 +80,10 @@ private struct TopBar: View {
             CourseCover(name: live.current?.course ?? "", size: 48)
             VStack(alignment: .leading, spacing: 2) {
                 Text(live.current?.course.isEmpty == false ? live.current!.course : "未归类")
-                    .font(.title3.weight(.bold)).foregroundStyle(.white)
+                    .font(.title3.weight(.bold)).foregroundStyle(.white).lineLimit(1)
                 Text(engineLine).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
             }
+            .layoutPriority(-1)
             HStack(spacing: 6) {
                 Circle()
                     .fill(live.phase == .paused ? Look.yellow : Look.red)
@@ -93,6 +94,7 @@ private struct TopBar: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(.white.opacity(0.14), in: Capsule())
+            .fixedSize()
             Spacer()
             if CaptionPiP.supported {
                 PiPButton(pip: live.pip)
@@ -107,10 +109,12 @@ private struct TopBar: View {
                 Label(live.phase == .paused ? "继续" : "暂停", systemImage: live.phase == .paused ? "play.fill" : "pause.fill")
             }
             .buttonStyle(.bordered)
+            .fixedSize()
             .disabled(!live.isLive)
             Button { confirmStop = true } label: { Label("结束", systemImage: "stop.fill") }
                 .buttonStyle(.borderedProminent)
                 .tint(Look.red)
+                .fixedSize()
                 .disabled(!live.isLive)
         }
         .tint(.white)
@@ -289,6 +293,7 @@ private struct PiPButton: View {
                 Label(pip.active ? "收起小窗" : "小窗", systemImage: pip.active ? "pip.exit" : "pip.enter")
             }
             .buttonStyle(.bordered)
+            .fixedSize()
             .disabled(!pip.possible && !pip.active)
         }
     }

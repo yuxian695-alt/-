@@ -163,7 +163,7 @@ struct DetailView: View {
                     .disabled(working != nil || !LocalAI.isAvailable || s.lines.isEmpty)
             }
             if let sum = s.summary {
-                Text(sum).foregroundStyle(Theme.ink).textSelection(.enabled)
+                MarkdownText(text: sum)
             } else if let why = LocalAI.unavailableReason {
                 Text(why + "（不影响上课同传）").font(.callout).foregroundStyle(Theme.muted)
             } else {
