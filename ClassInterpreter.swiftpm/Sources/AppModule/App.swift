@@ -14,6 +14,10 @@ struct ClassInterpreterApp: App {
         _translator = StateObject(wrappedValue: translator)
         _live = StateObject(wrappedValue: LiveController(store: store, translator: translator))
         if Demo.screen != nil { Demo.seed(store) }
+        RecordingUploader.shared.onFinish = { [weak store] id, ok, message in
+            MainActor.assumeIsolated { store?.uploadFinished(id, ok: ok, message: message) }
+        }
+        RecordingUploader.shared.wake()
     }
 
     var body: some Scene {
@@ -54,7 +58,11 @@ struct RootView: View {
                                   target: "下周之前请读完教材第三章，", elapsed: 754)
                     return
                 }
-                if Demo.screen == nil { await store.repairAudio() }
+                if Demo.screen == nil {
+                    await store.repairAudio()
+                    // 上次没传成的录音：打开 App 时自动再传一次
+                    for s in store.sessions where s.needsUpload && s.pcState == "pending" { store.sendToPC(s.id) }
+                }
             }
     }
 }

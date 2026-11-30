@@ -10,6 +10,16 @@ struct LiveView: View {
     var body: some View {
         VStack(spacing: 0) {
             TopBar(now: live.now, confirmStop: $confirmStop, fontSize: $fontSize)
+            if !live.pcStatus.isEmpty && live.isLive {
+                HStack(spacing: 8) {
+                    Image(systemName: live.pcGood ? "desktopcomputer" : "exclamationmark.icloud")
+                        .foregroundStyle(live.pcGood ? Theme.ok : Theme.warn)
+                    Text(live.pcStatus).font(.callout).foregroundStyle(Theme.ink)
+                    Spacer()
+                }
+                .padding(.horizontal, 16).padding(.vertical, 6)
+                .background((live.pcGood ? Theme.ok : Theme.warn).opacity(0.12))
+            }
             if let notice = live.notice {
                 HStack {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warn)
@@ -67,6 +77,9 @@ private struct TopBar: View {
                 Text(engineLine).font(.caption).foregroundStyle(Theme.muted)
             }
             Spacer()
+            if CaptionPiP.supported {
+                PiPButton(pip: live.pip)
+            }
             LevelMeter(level: now.level)
                 .frame(width: 90, height: 8)
                 .accessibilityLabel("音量")
@@ -235,5 +248,26 @@ private struct NowPanel: View {
         .frame(minHeight: fontSize * 3.6, alignment: .top)
         .background(Theme.panel)
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+}
+
+
+/// 上课界面右上角：字幕小窗的预览框和开关。切到别的 App 时小窗会自动弹出。
+private struct PiPButton: View {
+    @ObservedObject var pip: CaptionPiP
+
+    var body: some View {
+        HStack(spacing: 6) {
+            PiPPreview(pip: pip)
+                .frame(width: 96, height: 30)
+                .accessibilityHidden(true)
+            Button {
+                pip.toggle()
+            } label: {
+                Label(pip.active ? "收起小窗" : "小窗", systemImage: pip.active ? "pip.exit" : "pip.enter")
+            }
+            .buttonStyle(.bordered)
+            .disabled(!pip.possible && !pip.active)
+        }
     }
 }

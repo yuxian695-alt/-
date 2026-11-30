@@ -21,6 +21,7 @@ struct HomeView: View {
                     header
                     startCard
                     checkCard
+                    if !store.pendingPC.isEmpty { uploadCard }
                     recent
                 }
                 .padding(20)
@@ -122,6 +123,28 @@ struct HomeView: View {
                 readiness.downloadTranslation(pair, translator: translator)
             }
             CheckRow(title: "课后 AI 概括", item: readiness.ai, action: nil)
+        }
+        .panel()
+    }
+
+    /// 有课的录音还没到电脑上（那天电脑没开、或上课时网断了太久）
+    private var uploadCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "desktopcomputer").foregroundStyle(Theme.accent)
+                Text("\(store.pendingPC.count) 节课的录音还没到电脑上").font(.headline).foregroundStyle(Theme.ink)
+                Spacer()
+                Button("传到电脑") {
+                    for s in store.pendingPC { store.sendToPC(s.id) }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            ForEach(store.pendingPC) { s in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(s.title).font(.callout).foregroundStyle(Theme.ink)
+                    if let note = s.pcNote { Text(note).font(.caption).foregroundStyle(Theme.muted) }
+                }
+            }
         }
         .panel()
     }

@@ -34,7 +34,13 @@ final class LiveController: ObservableObject {
     @Published var notice: String?
     @Published var startError: String?
     @Published var finishedID: UUID?
+    /// 和电脑的连接状态（没设置电脑时是空的）
+    @Published private(set) var pcStatus = ""
+    @Published private(set) var pcGood = false
     let now = LiveNow()
+    let pip = CaptionPiP()
+    private(set) var pc: PCLink?
+    private var pcLines: [Int: UUID] = [:]
 
     private let store: Store
     private let translator: TranslationService
@@ -82,21 +88,43 @@ final class LiveController: ObservableObject {
 
             offset = 0
             soft = SoftCommitter()
-            let rec = try await makeRecognizer(pair, speechAuthorized: speechOK)
-            let record = Prefs.bool(Prefs.record, default: true)
+            let usePC = PCConfig.enabled && pair.source.hasPrefix("ko")
+            var engineName = ""
+            do {
+                let rec = try await makeRecognizer(pair, speechAuthorized: speechOK)
+                engineName = rec.name
+            } catch {
+                // 有电脑时，本机识别只是断网时的备用：它起不来也照样上课
+                guard usePC else { throw error }
+                if let r = recognizer.get() { r.onUpdate = nil; r.onError = nil }
+                recognizer.set(nil)
+                notice = "iPad 本机识别没能启动（\(error.localizedDescription)）。现在全靠电脑识别，断网时只录音。"
+            }
+            // 电脑识别更准：iPad 一直开着录音，也一直留一份课堂录音在本机
+            let record = usePC ? true : Prefs.bool(Prefs.record, default: true)
             var s = ClassSession(title: Self.title(course), course: course, started: Date(),
                                  sourceLang: pair.source, targetLang: pair.target)
-            s.engine = rec.name
+            s.engine = usePC ? "电脑识别" + (engineName.isEmpty ? "" : "（备用：\(engineName)）") : engineName
             s.hasAudio = record
             current = s
+            pcLines = [:]
+            if usePC {
+                let link = PCLink(course: course, terms: store.courses.first { $0.name == course }?.terms ?? "")
+                link.onSource = { [weak self] i, a, b, text in self?.pcSource(i, start: a, end: b, text: text) }
+                link.onTarget = { [weak self] i, text in self?.pcTarget(i, text: text) }
+                pc = link
+                pcStatus = link.statusText
+            }
 
             status = "正在开始录音…"
             let cap = AudioCapture(startGainDb: Float(Prefs.double(Prefs.startGain, default: 12)),
                                    autoGain: Prefs.bool(Prefs.autoGain, default: true))
-            Self.wire(cap, recognizer, levelBox)
+            Self.wire(cap, recognizer, levelBox, pc?.spool)
             cap.onInterrupted = { [weak self] message in self?.notice = message }
             try cap.start(recordTo: record ? store.segmentFolder(s.id) : nil)
             capture = cap
+            pc?.start()
+            pip.setUp()
             store.save(s)
             lastSave = Date()
             UIApplication.shared.isIdleTimerDisabled = true
@@ -114,8 +142,12 @@ final class LiveController: ObservableObject {
     }
 
     /// 音频线程上直接把声音交给当前的识别引擎（不经过主线程，延迟最低）。
-    nonisolated private static func wire(_ cap: AudioCapture, _ box: SharedBox<LiveRecognizer?>, _ level: SharedBox<Float>) {
-        cap.onBuffer = { buffer in box.get()?.append(buffer) }
+    nonisolated private static func wire(_ cap: AudioCapture, _ box: SharedBox<LiveRecognizer?>, _ level: SharedBox<Float>,
+                                         _ spool: PCAudioSpool?) {
+        cap.onBuffer = { buffer in
+            box.get()?.append(buffer)
+            spool?.append(buffer)
+        }
         cap.onLevel = { peak in level.set(peak) }
     }
 
@@ -183,8 +215,12 @@ final class LiveController: ObservableObject {
 
     // MARK: 识别结果
 
+    /// 电脑正在实时出字幕：这时 iPad 本机识别的结果不显示（只在电脑断开时顶上）
+    private var pcCaptioning: Bool { pc?.healthy ?? false }
+
     private func handle(_ u: RecognitionUpdate) {
         guard current != nil, phase != .idle else { return }
+        let showLocal = !pcCaptioning
         let text = TextTools.clean(u.text)
         let heard = capture?.elapsed ?? now.elapsed
         let rangeStart = u.start.map { $0 + offset }
@@ -205,17 +241,21 @@ final class LiveController: ObservableObject {
                 now.target = ""
                 translator.dropVolatile()
             }
-            now.source = rest
-            if rest.isEmpty { now.target = "" }
-            sendVolatile(force: piece != nil)
+            if showLocal {
+                now.source = rest
+                if rest.isEmpty { now.target = "" }
+                sendVolatile(force: piece != nil)
+            }
             return
         }
 
         let all = TextTools.letterCount(text)
         let remainder = soft.final(text)
         volatileGen += 1
-        now.source = ""
-        now.target = ""
+        if showLocal {
+            now.source = ""
+            now.target = ""
+        }
         lastVolatileSent = ""
         translator.dropVolatile()
         guard !TextTools.isFiller(remainder) else { return }
@@ -235,6 +275,7 @@ final class LiveController: ObservableObject {
 
     /// 切成句子、加进字幕、去翻译。延迟 = 这句说完 → 中文出现。
     private func addLines(_ text: String, start: Double, end: Double, heard: Double) {
+        if pcCaptioning { return }            // 电脑会给出这段（更准）
         let arrived = Date()
         let pieces = TextTools.splitSentences(text)
         let total = max(1, pieces.reduce(0) { $0 + TextTools.letterCount($1) })
@@ -266,7 +307,7 @@ final class LiveController: ObservableObject {
 
     /// 老师还没说完就先翻：最多每 0.45 秒一次，而且要多出几个字才再翻。
     private func sendVolatile(force: Bool) {
-        guard liveTranslate, translator.state == .ready else { return }
+        guard liveTranslate, translator.state == .ready, !pcCaptioning else { return }
         let text = now.source
         guard TextTools.letterCount(text) >= 2, text != lastVolatileSent else { return }
         let at = Date()
@@ -298,11 +339,20 @@ final class LiveController: ObservableObject {
         now.elapsed = capture.elapsed
         now.level = levelBox.get()
         now.gainDb = capture.gainDb
-        if !now.source.isEmpty, now.source != lastVolatileSent, Date().timeIntervalSince(lastVolatileAt) >= 0.45 {
+        if let pc {
+            pcStatus = pc.statusText
+            pcGood = pc.healthy
+            if pc.healthy {
+                now.source = pc.partialSource
+                now.target = pc.partialTarget
+            }
+        }
+        updatePiP()
+        if !pcCaptioning, !now.source.isEmpty, now.source != lastVolatileSent, Date().timeIntervalSince(lastVolatileAt) >= 0.45 {
             sendVolatile(force: true)
         }
         // 老师停下来了、引擎还没定稿：把正在显示的这段先定下来
-        if phase == .running, let piece = soft.idle(at: Date().timeIntervalSinceReferenceDate) {
+        if phase == .running, !pcCaptioning, let piece = soft.idle(at: Date().timeIntervalSinceReferenceDate) {
             let all = TextTools.letterCount(soft.committed)
             let before = all - TextTools.letterCount(piece)
             let heard = capture.elapsed
@@ -321,6 +371,49 @@ final class LiveController: ObservableObject {
             dirty = false
             lastSave = Date()
         }
+    }
+
+    // MARK: 电脑识别的结果
+
+    private func pcSource(_ i: Int, start: Double, end: Double, text: String) {
+        guard current != nil else { return }
+        let clean = TextTools.clean(text)
+        guard !clean.isEmpty else { return }
+        if let id = pcLines[i], let k = current?.lines.firstIndex(where: { $0.id == id }) {
+            current?.lines[k].source = clean
+            dirty = true
+            return
+        }
+        // 电脑断开时 iPad 本机先顶上的那几句：电脑补上同一段后换成电脑的（更准）
+        current?.lines.removeAll { $0.pc != true && $0.end > start - 0.8 && $0.start < end + 0.8 }
+        var line = Line(start: start, end: end, source: clean)
+        line.pc = true
+        pcLines[i] = line.id
+        let at = current?.lines.firstIndex { $0.start > start } ?? current?.lines.count ?? 0
+        current?.lines.insert(line, at: at)
+        dirty = true
+    }
+
+    private func pcTarget(_ i: Int, text: String) {
+        guard let id = pcLines[i], let k = current?.lines.firstIndex(where: { $0.id == id }) else { return }
+        current?.lines[k].target = text
+        if current?.lines[k].lag == nil, let heard = capture?.elapsed, let end = current?.lines[k].end {
+            current?.lines[k].lag = max(0, heard - end)
+        }
+        dirty = true
+    }
+
+    /// 小窗里显示：正在说的那句（没有就显示最后一句）
+    private func updatePiP() {
+        guard phase == .running || phase == .paused else { return }
+        let last = current?.lines.last
+        let target = !now.target.isEmpty ? now.target : (last?.target ?? "")
+        let source = !now.source.isEmpty ? now.source : (last?.source ?? "")
+        let status: String
+        if phase == .paused { status = "已暂停" }
+        else if let pc { status = pc.healthy ? "电脑识别 · \(TextTools.clock(now.elapsed))" : "电脑断开 · 录音照常 · \(TextTools.clock(now.elapsed))" }
+        else { status = "本机识别 · \(TextTools.clock(now.elapsed))" }
+        pip.show(target: target.isEmpty ? (source.isEmpty ? "在听…" : "…") : target, source: source, status: status)
     }
 
     /// 截图用的示例模式（见 Demo.swift）：不开麦克风，只把示例字幕摆出来
@@ -366,18 +459,31 @@ final class LiveController: ObservableObject {
         let rec = recognizer.get()
         await rec?.finish()          // 最后几句定稿
         recognizer.set(nil)
+        var pcGotAll: Bool? = nil
+        if let pc {
+            status = "正在把最后的声音传给电脑…"
+            pcGotAll = await pc.finish()
+            current?.pcSession = pc.session
+        }
         let deadline = Date().addingTimeInterval(8)
         while inFlight > 0 && Date() < deadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         if var s = current {
             s.duration = cap?.elapsed ?? now.elapsed
+            if let pcGotAll {
+                s.pcState = pcGotAll ? "received" : "pending"
+                s.pcNote = pcGotAll ? "电脑已实时收到整节课，正在精翻和整理" : "电脑没收全，录音合并好后自动传过去"
+            }
             store.save(s)
             finishedID = s.id
             if s.hasAudio {
                 let id = s.id
                 let store = self.store
-                Task { await store.mergeAudio(id) }
+                Task {
+                    await store.mergeAudio(id)
+                    store.sendToPC(id)
+                }
             }
         }
         await teardown()
@@ -388,6 +494,12 @@ final class LiveController: ObservableObject {
     private func teardown() async {
         ticker?.cancel()
         ticker = nil
+        pc?.cancel()
+        pc = nil
+        pcLines = [:]
+        pcStatus = ""
+        pcGood = false
+        pip.tearDown()
         capture?.stop()
         capture = nil
         if let rec = recognizer.get() {

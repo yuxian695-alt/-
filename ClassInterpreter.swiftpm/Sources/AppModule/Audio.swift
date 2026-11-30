@@ -102,9 +102,11 @@ final class AudioCapture {
         folder.appendingPathComponent(String(format: "part-%03d.m4a", index))
     }
 
+    // 用 playAndRecord（而不是只录音）：iPad 的“画中画”字幕小窗要求 App 的声音会话能“播放”。
+    // 切到后台、锁屏时靠 Info.plist 里的 UIBackgroundModes=audio 继续录。
     func start(recordTo folder: URL?) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .default, options: [])
+        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
         try session.setActive(true)
         if let folder {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -189,7 +191,7 @@ final class AudioCapture {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         do {
-            try AVAudioSession.sharedInstance().setCategory(.record, mode: .default, options: [])
+            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
             try AVAudioSession.sharedInstance().setActive(true)
             try installTap()
             engine.prepare()

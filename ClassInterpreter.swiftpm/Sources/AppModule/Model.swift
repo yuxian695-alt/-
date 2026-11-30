@@ -11,6 +11,8 @@ struct Line: Identifiable, Codable, Equatable {
     var starred = false
     /// 老师说完这句到中文出现用了多少秒（实测）
     var lag: Double? = nil
+    /// true = 电脑识别翻译的；nil/false = iPad 本机
+    var pc: Bool? = nil
 }
 
 struct Course: Identifiable, Codable, Equatable, Hashable {
@@ -32,6 +34,13 @@ struct ClassSession: Identifiable, Codable, Equatable {
     var hasAudio = false
     var summary: String? = nil
     var notes: String = ""
+    /// 电脑那边这节课的编号（连上过电脑才有）
+    var pcSession: String? = nil
+    /// 录音在电脑上的状态：received 电脑实时收全了 / pending 等着传 / uploading 正在传 / uploaded 已传 / failed 传失败
+    var pcState: String? = nil
+    var pcNote: String? = nil
+
+    var needsUpload: Bool { pcState == "pending" || pcState == "failed" }
 
     var medianLag: Double? { TextTools.median(lines.compactMap { $0.lag }) }
 }
@@ -110,6 +119,42 @@ final class Store: ObservableObject {
         } catch {
             try? FileManager.default.removeItem(at: tmp)
         }
+    }
+
+    // MARK: 传到电脑
+
+    /// 录音还没到电脑上的课
+    var pendingPC: [ClassSession] { sessions.filter { $0.needsUpload || $0.pcState == "uploading" } }
+
+    /// 把整节录音传给电脑（电脑上课时没收全、或那天电脑没开）。后台上传，切走 App 也会继续。
+    func sendToPC(_ id: UUID) {
+        guard var s = sessions.first(where: { $0.id == id }), s.needsUpload || s.pcState == "uploading" else { return }
+        guard !PCConfig.url.isEmpty, !PCConfig.key.isEmpty else {
+            s.pcNote = "还没设置电脑地址，回家在设置里填好后点“传到电脑”"
+            save(s); return
+        }
+        let file = audioURL(id)
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            s.pcState = "failed"
+            s.pcNote = segments(id).isEmpty ? "这节课没有录音" : "录音还在合并，稍后再点“传到电脑”"
+            save(s); return
+        }
+        if let error = RecordingUploader.shared.upload(id: id, file: file, course: s.course,
+                                                       ended: s.started.addingTimeInterval(s.duration), replaces: s.pcSession) {
+            s.pcState = "failed"
+            s.pcNote = error
+        } else {
+            s.pcState = "uploading"
+            s.pcNote = "正在把录音传到电脑…（可以切到别的 App）"
+        }
+        save(s)
+    }
+
+    func uploadFinished(_ id: UUID, ok: Bool, message: String) {
+        guard var s = sessions.first(where: { $0.id == id }) else { return }
+        s.pcState = ok ? "uploaded" : "failed"
+        s.pcNote = ok ? "录音已传到电脑，电脑会自动精翻和整理" : message
+        save(s)
     }
 
     /// 上次没来得及合并的录音（例如上课时 App 被关掉）：打开 App 时补上。
@@ -204,6 +249,9 @@ enum Prefs {
     static let record = "record"
     static let legacyEngine = "legacyEngine"
     static let liveTranslate = "liveTranslate"
+    static let pcURL = "pcURL"
+    static let pcKey = "pcKey"
+    static let usePC = "usePC"
 
     static func bool(_ key: String, default value: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) == nil ? value : UserDefaults.standard.bool(forKey: key)
