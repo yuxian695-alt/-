@@ -64,7 +64,7 @@ struct RootView: View {
                 if Demo.screen == nil {
                     await store.repairAudio()
                     // 上次没传成的录音：打开 App 时自动再传一次
-                    for s in store.sessions where s.needsUpload && s.pcState == "pending" { store.sendToPC(s.id) }
+                    for s in store.sessions where (s.needsUpload && s.pcState == "pending") || s.needsCaptions { store.sendToPC(s.id) }
                 }
             }
     }

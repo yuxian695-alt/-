@@ -80,6 +80,11 @@ struct HomeView: View {
             if Demo.screen != nil { course = "经营学原理" }
             if Demo.screen == "detail" { path = [.local(Demo.sessionID)] }
             if Demo.screen == "remote" { path = [.remote(120, .captions)] }
+            // 1.3 第一次打开：还没填云端密钥，直接打开设置（填密钥、连电脑）
+            if Demo.screen == nil, !UserDefaults.standard.bool(forKey: "onboarded13"), CloudConfig.deepgramKey.isEmpty {
+                UserDefaults.standard.set(true, forKey: "onboarded13")
+                showSettings = true
+            }
         }
         .onChange(of: path) { _, p in
             if p.isEmpty { Task { await library.refresh() } }
@@ -307,9 +312,9 @@ struct HomeView: View {
             HStack {
                 Text("还没传到电脑").font(.title2.weight(.bold)).foregroundStyle(Look.ink)
                 Spacer()
-                if store.localOnly.contains(where: { $0.needsUpload }) {
+                if store.localOnly.contains(where: { $0.needsUpload || $0.needsCaptions }) {
                     Button("全部传到电脑") {
-                        for s in store.localOnly where s.needsUpload { store.sendToPC(s.id) }
+                        for s in store.localOnly where s.needsUpload || s.needsCaptions { store.sendToPC(s.id) }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.blue)

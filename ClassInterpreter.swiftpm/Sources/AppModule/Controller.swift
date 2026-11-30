@@ -565,6 +565,7 @@ final class LiveController: ObservableObject {
             } else if usingCloud, PCConfig.paired {
                 // 云端上的课：录音合并好后交给电脑存档、精翻、写概括；电脑没开就等下次连上
                 s.pcState = "pending"
+                s.captionsSent = false
                 s.pcNote = "字幕已在 iPad 上翻好；录音合并后会传到电脑存档整理"
             }
             store.save(s)

@@ -41,8 +41,12 @@ struct ClassSession: Identifiable, Codable, Equatable {
     var pcNote: String? = nil
     /// 电脑上这节课的记录编号（下课时电脑回的，或录音传上去后电脑回的）
     var pcLesson: Int? = nil
+    /// 云端上的课：iPad 上的字幕、星标、笔记交给电脑了没有（nil = 不用交）
+    var captionsSent: Bool? = nil
 
     var needsUpload: Bool { pcState == "pending" || pcState == "failed" }
+    /// 录音已经到电脑，iPad 上翻好的字幕还没交
+    var needsCaptions: Bool { captionsSent == false && pcLesson != nil && pcState == "uploaded" }
     /// 电脑上已经有这节课了：首页就从电脑的列表里显示它，不再单独列
     var onPC: Bool { pcLesson != nil || pcState == "received" || pcState == "uploaded" }
 
@@ -138,10 +142,11 @@ final class Store: ObservableObject {
     }
 
     /// 录音还没到电脑上的课
-    var pendingPC: [ClassSession] { sessions.filter { $0.needsUpload || $0.pcState == "uploading" } }
+    var pendingPC: [ClassSession] { sessions.filter { $0.needsUpload || $0.needsCaptions || $0.pcState == "uploading" } }
 
     /// 把整节录音传给电脑（电脑上课时没收全、或那天电脑没开）。后台上传，切走 App 也会继续。
     func sendToPC(_ id: UUID) {
+        if let s = sessions.first(where: { $0.id == id }), s.needsCaptions { sendCaptions(id); return }
         guard var s = sessions.first(where: { $0.id == id }), s.needsUpload || s.pcState == "uploading" else { return }
         guard !PCConfig.url.isEmpty, !PCConfig.key.isEmpty else {
             s.pcNote = "还没设置电脑地址，回家在设置里填好后点“传到电脑”"
@@ -170,6 +175,29 @@ final class Store: ObservableObject {
         if let lesson { s.pcLesson = lesson }
         s.pcNote = ok ? "录音已传到电脑，电脑会自动精翻和整理" : message
         save(s)
+        if ok, s.needsCaptions { sendCaptions(id) }
+    }
+
+    /// 云端上的课：录音到电脑以后，再把 iPad 上翻好的字幕、星标和笔记交给电脑存着
+    func sendCaptions(_ id: UUID) {
+        guard let s = sessions.first(where: { $0.id == id }), let lesson = s.pcLesson,
+              var req = PCConfig.request("/class/captions", ["lesson": String(lesson)], timeout: 60) else { return }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "captions": s.lines.map { ["start": $0.start, "end": $0.end, "ko": $0.source, "zh": $0.target, "star": $0.starred] as [String: Any] },
+            "notes": s.notes,
+            "engine": s.engine
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+        Task { [weak self] in
+            var problem = ""
+            do { _ = try await pcCall(req, body: data) } catch { problem = error.localizedDescription }
+            guard let self, var cur = self.sessions.first(where: { $0.id == id }) else { return }
+            cur.captionsSent = problem.isEmpty
+            cur.pcNote = problem.isEmpty ? "录音和 iPad 上的字幕、星标、笔记都已存到电脑，电脑会再精翻整理"
+                                         : "录音已到电脑，字幕还没交上（\(problem)），下次打开 App 自动再交"
+            self.save(cur)
+        }
     }
 
     /// 上次没来得及合并的录音（例如上课时 App 被关掉）：打开 App 时补上。
