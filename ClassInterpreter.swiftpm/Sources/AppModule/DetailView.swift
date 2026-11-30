@@ -22,20 +22,9 @@ struct DetailView: View {
     private var session: ClassSession? { store.sessions.first { $0.id == id } }
 
     var body: some View {
-        Group {
-            if let s = session {
-                content(s)
-            } else {
-                Text("这节课的记录已经删除。").foregroundStyle(Theme.muted)
-            }
-        }
-        .background(RoomBackground(course: session?.course ?? ""))
-        .environment(\.colorScheme, .dark)
-        .tint(.white)
+        styled
         .navigationTitle(session?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
         .searchable(text: $query, prompt: "搜索原文或译文")
         .toolbar { toolbar }
         .sheet(item: $share) { ShareSheet(items: $0.urls) }
@@ -56,6 +45,22 @@ struct DetailView: View {
         }
         .task(id: "\(session?.hasAudio == true)-\(store.audioRevision)") { loadAudio() }
         .onDisappear { player.stop() }
+    }
+
+    /// 整页铺这门课的颜色（拆出来，免得编译器一次推断太长的链）
+    private var styled: some View {
+        Group {
+            if let s = session {
+                content(s)
+            } else {
+                Text("这节课的记录已经删除。").foregroundStyle(Theme.muted)
+            }
+        }
+        .background(RoomBackground(course: session?.course ?? ""))
+        .environment(\.colorScheme, .dark)
+        .tint(.white)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {

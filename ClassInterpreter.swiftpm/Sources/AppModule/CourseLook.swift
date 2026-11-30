@@ -44,7 +44,7 @@ enum CourseLook {
             let unit = Int32(String(scalar).utf16.first ?? 0)
             h = h &* 31 &+ unit
         }
-        return Int(Int64(h).magnitude % Int64(arts.count))
+        return Int(Int64(h).magnitude % UInt64(arts.count))
     }
 
     static func art(_ name: String) -> [String] {
