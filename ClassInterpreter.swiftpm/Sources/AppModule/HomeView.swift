@@ -674,14 +674,21 @@ struct StartSheet: View {
                     Button("课程和术语表…") { showCourses = true }
                 }
                 Section("上课前检查") {
-                    CheckRow(title: "电脑", item: PCConfig.enabled ? .ready("声音传回电脑识别翻译") : .unavailable("没连电脑，只用 iPad 本机识别翻译"), action: nil)
-                    CheckRow(title: "语音识别", item: readiness.speech) { Task { await readiness.downloadSpeech(pair) } }
-                    CheckRow(title: "翻译", item: readiness.translation) { readiness.downloadTranslation(pair, translator: translator) }
+                    if CloudConfig.enabled {
+                        CheckRow(title: "云端识别", item: .ready("Deepgram 听写，不用电脑，熄屏也继续"), action: nil)
+                        CheckRow(title: "翻译", item: CloudConfig.canTranslate ? .ready("云端翻译模型") : .unavailable("没填翻译密钥，改用苹果翻译"), action: nil)
+                        CheckRow(title: "电脑", item: PCConfig.paired ? .ready("下课后整节课交给电脑存档整理") : .unavailable("没配对电脑，课只存在这台设备上"), action: nil)
+                    } else {
+                        CheckRow(title: "电脑", item: PCConfig.enabled ? .ready("声音传回电脑识别翻译") : .unavailable("没连电脑，只用 iPad 本机识别翻译"), action: nil)
+                        CheckRow(title: "语音识别", item: readiness.speech) { Task { await readiness.downloadSpeech(pair) } }
+                        CheckRow(title: "翻译", item: readiness.translation) { readiness.downloadTranslation(pair, translator: translator) }
+                    }
                     CheckRow(title: "课后 AI 概括", item: readiness.ai, action: nil)
                 }
                 Section {
                     Button {
-                        if readiness.translationNeedsDownload && !PCConfig.enabled { askDownload = true } else { start() }
+                        let appleTranslates = !PCConfig.enabled && !(CloudConfig.enabled && CloudConfig.canTranslate)
+                        if readiness.translationNeedsDownload && appleTranslates { askDownload = true } else { start() }
                     } label: {
                         Label("开始实时翻译", systemImage: "mic.fill")
                             .font(.title3.weight(.bold))

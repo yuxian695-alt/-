@@ -11,7 +11,13 @@ struct SettingsView: View {
     @AppStorage(Prefs.legacyEngine) private var legacyEngine = false
     @AppStorage(Prefs.pcURL) private var pcURL = ""
     @AppStorage(Prefs.pcKey) private var pcKey = ""
-    @AppStorage(Prefs.usePC) private var usePC = true
+    @AppStorage(Prefs.engine) private var engine = "cloud"
+    @AppStorage(Prefs.llmBase) private var llmBase = ""
+    @AppStorage(Prefs.llmModels) private var llmModels = ""
+    @State private var dgKey = Keychain.get(CloudConfig.deepgramKeyName)
+    @State private var llmKey = Keychain.get(CloudConfig.llmKeyName)
+    @State private var cloudTesting = false
+    @State private var cloudResult: [(ok: Bool, message: String)] = []
     @State private var testing = false
     @State private var testResult: (ok: Bool, message: String)?
 
@@ -19,7 +25,67 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("用家里的电脑识别和翻译（更准）", isOn: $usePC)
+                    Picker("识别方式", selection: $engine) {
+                        Text("云端（推荐）").tag("cloud")
+                        Text("家里的电脑").tag("pc")
+                        Text("iPad 本机").tag("local")
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("上课时谁来听写和翻译")
+                } footer: {
+                    Text(engine == "cloud"
+                         ? "声音直接发给 Deepgram 听写、翻译模型翻译，不用电脑，熄屏也继续。按用量计费（Deepgram 新账号有赠送额度）。"
+                         : engine == "pc"
+                         ? "声音传回家里的电脑识别翻译，免费；电脑要开着、连得上。"
+                         : "只用苹果系统自带的离线识别和翻译，免费、不联网，但不够准。")
+                }
+                if engine == "cloud" {
+                    Section {
+                        SecureField("Deepgram 密钥", text: $dgKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .onChange(of: dgKey) { _, v in Keychain.set(CloudConfig.deepgramKeyName, v) }
+                        SecureField("翻译密钥（Groq 等，sk-/gsk_ 开头）", text: $llmKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .onChange(of: llmKey) { _, v in Keychain.set(CloudConfig.llmKeyName, v) }
+                        HStack {
+                            Button(cloudTesting ? "正在测试…" : "测试云端") {
+                                cloudTesting = true
+                                Task {
+                                    let a = await CloudCheck.deepgram(dgKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                                    let b = await CloudCheck.translator()
+                                    cloudResult = [a, b]
+                                    cloudTesting = false
+                                }
+                            }
+                            .disabled(cloudTesting || dgKey.isEmpty)
+                        }
+                        ForEach(Array(cloudResult.enumerated()), id: \.offset) { _, r in
+                            HStack(alignment: .top) {
+                                Image(systemName: r.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .foregroundStyle(r.ok ? Theme.ok : Theme.warn)
+                                Text(r.message).font(.callout)
+                            }
+                        }
+                        DisclosureGroup("翻译服务（一般不用改）") {
+                            TextField("接口地址，默认 \(CloudConfig.defaultBase)", text: $llmBase)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                            TextField("模型名，逗号隔开，前一个用完换下一个", text: $llmModels, axis: .vertical)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Text("默认：\(CloudConfig.defaultModels)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        Text("云端识别")
+                    } footer: {
+                        Text("密钥存在这台设备的钥匙串里，只发给 Deepgram 和翻译服务本身，不发给电脑、不进导出。别把密钥发给别人。")
+                    }
+                }
+                Section {
                     TextField("电脑地址，例如 https://xxx.ts.net", text: $pcURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -43,9 +109,9 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("连接电脑")
+                    Text("连接电脑（后台）")
                 } footer: {
-                    Text("地址和配对码在电脑上：小霸王 → 设置 → 自动整理 → 平板上课。上课时声音传回电脑，用电脑上的大模型识别翻译；网络断了 iPad 照常录音，连上后自动补发，下课后整节录音也会传给电脑。上课那天电脑要插电、别合盖、小霸王开着。")
+                    Text("地址和配对码在电脑上：小霸王 → 设置 → 自动整理 → 平板上课。配对后，下课的课堂会存到电脑上整理；电脑没开时先存在这里，连上后自动补传。选“家里的电脑”时，上课那天电脑要插电、别合盖、小霸王开着。")
                 }
                 Section("字幕") {
                     VStack(alignment: .leading) {
@@ -77,7 +143,9 @@ struct SettingsView: View {
                     Text("默认用 iPadOS 26 起的新版离线识别（为讲座这类长语音设计，更准）。只有新版出问题时才需要打开这个开关。")
                 }
                 Section("隐私") {
-                    Text("没填电脑地址时，识别、翻译、概括都在 iPad 本机完成。填了以后，上课的声音只传给你自己的电脑，不经过别的服务器，也不收费。")
+                    Text(engine == "cloud"
+                         ? "选“云端”时，上课的声音会发给 Deepgram 听写，文字发给翻译服务翻译，费用和隐私规则由这两家决定。录音和字幕存在这台设备上，配对后再存到你自己的电脑。"
+                         : "选“电脑”或“本机”时，声音只传给你自己的电脑或留在本机，不经过别的服务器，也不收费。")
                         .font(.callout)
                 }
             }

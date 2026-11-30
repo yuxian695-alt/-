@@ -12,7 +12,7 @@ struct LiveView: View {
             TopBar(now: live.now, confirmStop: $confirmStop, fontSize: $fontSize)
             if !live.pcStatus.isEmpty && live.isLive {
                 HStack(spacing: 8) {
-                    Image(systemName: live.pcGood ? "desktopcomputer" : "exclamationmark.icloud")
+                    Image(systemName: live.pcGood ? (live.usingCloud ? "cloud.fill" : "desktopcomputer") : "exclamationmark.icloud")
                         .foregroundStyle(live.pcGood ? Theme.ok : Theme.warn)
                     Text(live.pcStatus).font(.callout).foregroundStyle(Theme.ink)
                     Spacer()
@@ -342,7 +342,7 @@ private struct LiveSide: View {
                             }
                         }
                     case "概括":
-                        Text(PCConfig.enabled
+                        Text(PCConfig.enabled || (CloudConfig.enabled && PCConfig.paired)
                              ? "下课点“结束”后，电脑会用整节录音精翻，并写好概括、重点和思维导图，回首页下拉就能看到。"
                              : "下课后在记录页点“用本机 AI 概括”。")
                             .foregroundStyle(Theme.muted)

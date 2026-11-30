@@ -17,8 +17,8 @@ let package = Package(
             name: "课堂同传",
             targets: ["AppModule"],
             bundleIdentifier: "com.xiaobawang.ClassInterpreter",
-            displayVersion: "1.2",
-            bundleVersion: "3",
+            displayVersion: "1.3",
+            bundleVersion: "4",
             appIcon: .placeholder(icon: .mic),
             accentColor: .presetColor(.orange),
             supportedDeviceFamilies: [
@@ -32,7 +32,7 @@ let package = Package(
                 .portraitUpsideDown(.when(deviceFamilies: [.pad]))
             ],
             capabilities: [
-                .microphone(purposeString: "上课时听老师讲话，在 iPad 本机实时识别并翻译。声音不会上传。"),
+                .microphone(purposeString: "上课时听老师讲话并保存课堂录音，交给你选的识别方式（云端、你自己的电脑或本机）实时识别翻译。"),
                 .speechRecognition(purposeString: "在 iPad 本机把老师说的话变成文字。识别在本机完成，不会上传。")
             ],
             appCategory: .education

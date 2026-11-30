@@ -18,10 +18,10 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Info-extra.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "1.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.3"
+        CURRENT_PROJECT_VERSION: "4"
         INFOPLIST_KEY_CFBundleDisplayName: 课堂同传
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: 上课时听老师讲话，传给你自己的电脑或在 iPad 本机识别翻译，并保存课堂录音。
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: 上课时听老师讲话并保存课堂录音，交给你选的识别方式（云端、你自己的电脑或本机）实时识别翻译。
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: 在 iPad 本机把老师说的话变成文字。
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

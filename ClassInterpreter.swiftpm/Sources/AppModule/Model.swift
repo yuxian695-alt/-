@@ -267,6 +267,10 @@ enum Prefs {
     static let pcURL = "pcURL"
     static let pcKey = "pcKey"
     static let usePC = "usePC"
+    /// 识别方式：cloud 云端（Deepgram + 翻译模型）/ pc 家里的电脑 / local iPad 本机
+    static let engine = "engine"
+    static let llmBase = "llmBase"
+    static let llmModels = "llmModels"
 
     static func bool(_ key: String, default value: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) == nil ? value : UserDefaults.standard.bool(forKey: key)

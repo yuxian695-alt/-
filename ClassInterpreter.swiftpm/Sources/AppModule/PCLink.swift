@@ -15,7 +15,17 @@ enum PCConfig {
     static var key: String {
         (UserDefaults.standard.string(forKey: Prefs.pcKey) ?? "").uppercased().filter { $0.isLetter || $0.isNumber }
     }
-    static var enabled: Bool { Prefs.bool(Prefs.usePC, default: true) && !url.isEmpty && !key.isEmpty }
+    /// 上课时把声音实时传回电脑识别（选了云端并填了密钥时不传，下课后再把整节课交给电脑）
+    static var enabled: Bool {
+        guard !url.isEmpty, !key.isEmpty else { return false }
+        switch CloudConfig.engine {
+        case "pc": return true
+        case "local": return false
+        default: return !CloudConfig.enabled && Prefs.bool(Prefs.usePC, default: true)
+        }
+    }
+    /// 填了电脑地址和配对码（下课后可以把课交给电脑）
+    static var paired: Bool { !url.isEmpty && !key.isEmpty }
 
     static func endpoint(_ path: String, _ query: [String: String] = [:]) -> URL? {
         var base = url
