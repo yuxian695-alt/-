@@ -83,6 +83,7 @@ private struct TopBar: View {
                     .font(.title3.weight(.bold)).foregroundStyle(.white).lineLimit(1)
                 Text(engineLine).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
             }
+            .frame(minWidth: 96, alignment: .leading)
             .layoutPriority(-1)
             HStack(spacing: 6) {
                 Circle()
@@ -100,11 +101,16 @@ private struct TopBar: View {
                 PiPButton(pip: live.pip)
             }
             LevelMeter(level: now.level)
-                .frame(width: 90, height: 8)
+                .frame(width: 64, height: 8)
                 .accessibilityLabel("音量")
-            Text(String(format: "+%.0f dB", now.gainDb)).font(.caption.monospacedDigit()).foregroundStyle(Theme.muted)
-            Button { fontSize = max(16, fontSize - 2) } label: { Image(systemName: "textformat.size.smaller") }
-            Button { fontSize = min(48, fontSize + 2) } label: { Image(systemName: "textformat.size.larger") }
+            Menu {
+                Button("字大一点", systemImage: "textformat.size.larger") { fontSize = min(48, fontSize + 2) }
+                Button("字小一点", systemImage: "textformat.size.smaller") { fontSize = max(16, fontSize - 2) }
+                Text(String(format: "自动音量 +%.0f dB", now.gainDb))
+            } label: {
+                Image(systemName: "textformat.size").font(.title3)
+            }
+            .accessibilityLabel("字号")
             Button { live.togglePause() } label: {
                 Label(live.phase == .paused ? "继续" : "暂停", systemImage: live.phase == .paused ? "play.fill" : "pause.fill")
             }
