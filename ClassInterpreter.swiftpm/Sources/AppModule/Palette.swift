@@ -53,13 +53,14 @@ struct CourseArt {
     var c2: Color { deep.color }
     var c3: Color { base.color }
 
-    /// 课程色“房间”的 3×3 网格渐变：左上最亮，越往下越深（字幕在下半部分，白字始终看得清）
+    /// 课程色“房间”的 3×3 网格渐变：左上最亮，越往下越深（字幕在下半部分，白字始终看得清），
+    /// 但最深也只压到六七成，不发黑
     var room: [Color] {
         let glow = light.mix(deep, 0.55)
         return [
             glow.shade(0.20).color, deep.shade(0.30).color, base.shade(0.42).color,
-            deep.shade(0.50).color, base.shade(0.57).color, deep.shade(0.62).color,
-            base.shade(0.71).color, deep.shade(0.75).color, base.shade(0.80).color
+            deep.shade(0.46).color, base.shade(0.52).color, deep.shade(0.56).color,
+            base.shade(0.62).color, deep.shade(0.66).color, base.shade(0.70).color
         ]
     }
     /// 浅色页面上用这门课的颜色写字（标签、小图标）

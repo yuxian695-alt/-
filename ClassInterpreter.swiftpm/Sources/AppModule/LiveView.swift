@@ -573,7 +573,7 @@ private struct NowZone: View {
         .padding(.bottom, 22)
         .frame(maxWidth: .infinity, minHeight: fontSize * 3.3 + 40, alignment: .topLeading)
         .background(alignment: .top) {
-            LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.24)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.16)], startPoint: .top, endPoint: .bottom)
                 .overlay(alignment: .top) {
                     Rectangle().fill(Color.white.opacity(0.12)).frame(height: 1).padding(.horizontal, 32)
                 }

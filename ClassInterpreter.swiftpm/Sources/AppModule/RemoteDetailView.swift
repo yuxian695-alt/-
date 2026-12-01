@@ -65,6 +65,7 @@ struct RemoteDetailView: View {
                 if let s = local {
                     NavigationLink(value: Route.local(s.id)) {
                         Label("iPad 上的记录", systemImage: "ipad")
+                            .labelStyle(.titleAndIcon)
                     }
                 }
             }

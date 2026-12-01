@@ -799,20 +799,27 @@ struct StartSheet: View {
                             .background(Color(uiColor: .secondarySystemGroupedBackground),
                                         in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     }
-                    VStack(spacing: 14) {
-                        Button { go() } label: {
-                            Label("开始上课", systemImage: "mic.fill").frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(SolidCapsule(height: 56))
-                        Text("把 iPad 放在离老师近一点的地方。上课时可以切到别的 App 或锁屏，录音不会停；点字幕可以加星标，下课点「结束」自动保存。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
                 }
                 .padding(24)
             }
             .background(Color(uiColor: .systemGroupedBackground))
+            // “开始上课”钉在最下面：每节课都要点，不用往下滑找
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 10) {
+                    Button { go() } label: {
+                        Label("开始上课", systemImage: "mic.fill").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SolidCapsule(height: 56))
+                    Text("把 iPad 放在离老师近一点的地方。可以切到别的 App 或锁屏，录音不会停；点字幕加星标，下课点「结束」自动保存。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+                .background(.bar)
+            }
             .navigationTitle("开始上课")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
