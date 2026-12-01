@@ -41,6 +41,19 @@ struct DetailView: View {
     private var session: ClassSession? { store.sessions.first { $0.id == id } }
 
     var body: some View {
+        // 修饰链拆成几段写：一口气写太长，编译器会推断不过来
+        confirmations(sheets(page))
+            .task(id: audioKey) { loadAudio() }
+            .onChange(of: query) { _, q in
+                if !q.isEmpty && tab != .captions { tab = .captions }
+            }
+            .onDisappear { player.stop() }
+    }
+
+    private var audioKey: String { "\(session?.hasAudio == true)-\(store.audioRevision)" }
+
+    /// 页面本身：课程色背景、右上角菜单、搜索、底部播放器
+    private var page: some View {
         GeometryReader { g in
             let wide = g.size.width >= 1000
             Group {
@@ -62,43 +75,70 @@ struct DetailView: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .searchable(text: $query, prompt: "搜索原文或译文")
         .toolbar { toolbar }
-        .safeAreaInset(edge: .bottom) {
-            if !player.isEmpty, let s = session {
-                MiniPlayer(player: player, marks: marks(s))
+        .safeAreaInset(edge: .bottom) { bottomPlayer }
+    }
+
+    @ViewBuilder private var bottomPlayer: some View {
+        if !player.isEmpty, let s = session {
+            MiniPlayer(player: player, marks: marks(s))
+        }
+    }
+
+    /// 分享、解释、出错、改标题
+    private func sheets<V: View>(_ content: V) -> some View {
+        content
+            .sheet(item: $share) { ShareSheet(items: $0.urls) }
+            .sheet(item: $explanation) { e in ExplainSheet(line: e.line, text: e.text) }
+            .alert("出错了", isPresented: errorShown) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text(error ?? "")
             }
-        }
-        .sheet(item: $share) { ShareSheet(items: $0.urls) }
-        .sheet(item: $explanation) { e in ExplainSheet(line: e.line, text: e.text) }
-        .alert("出错了", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("知道了", role: .cancel) {}
-        } message: { Text(error ?? "") }
-        .alert("改标题", isPresented: $editingTitle) {
-            TextField("标题", text: $newTitle)
-            Button("保存") { update { $0.title = newTitle.isEmpty ? $0.title : newTitle } }
-            Button("取消", role: .cancel) {}
-        }
-        .confirmationDialog("删除这节课的字幕和录音？", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                player.stop()
-                if let s = session { store.delete(s) }
-                dismiss()
+            .alert("改标题", isPresented: $editingTitle) {
+                TextField("标题", text: $newTitle)
+                Button("保存") { saveTitle() }
+                Button("取消", role: .cancel) {}
             }
-        } message: {
-            Text("删除后找不回来。已经传到电脑的那份不受影响。")
-        }
-        .confirmationDialog("全部重译？", isPresented: $confirmRetranslate, titleVisibility: .visible) {
-            Button("重译全部 \(session?.lines.count ?? 0) 句") { Task { await retranslate(all: true) } }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text(CloudConfig.canTranslate
-                 ? "用云端翻译模型和最新的术语表一句一句重译。句子多的课要几分钟，会用掉一些翻译额度。"
-                 : "用苹果翻译和最新的术语表重译（需要已经下载好翻译语言包）。")
-        }
-        .task(id: "\(session?.hasAudio == true)-\(store.audioRevision)") { loadAudio() }
-        .onChange(of: query) { _, q in
-            if !q.isEmpty && tab != .captions { tab = .captions }
-        }
-        .onDisappear { player.stop() }
+    }
+
+    /// 删除、全部重译 两个确认
+    private func confirmations<V: View>(_ content: V) -> some View {
+        content
+            .confirmationDialog("删除这节课的字幕和录音？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除", role: .destructive) { deleteLesson() }
+            } message: {
+                Text("删除后找不回来。已经传到电脑的那份不受影响。")
+            }
+            .confirmationDialog("全部重译？", isPresented: $confirmRetranslate, titleVisibility: .visible) {
+                Button(retranslateLabel) { Task { await retranslate(all: true) } }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(retranslateNote)
+            }
+    }
+
+    private var errorShown: Binding<Bool> {
+        Binding(get: { error != nil }, set: { if !$0 { error = nil } })
+    }
+
+    private var retranslateLabel: String { "重译全部 \(session?.lines.count ?? 0) 句" }
+
+    private var retranslateNote: String {
+        CloudConfig.canTranslate
+            ? "用云端翻译模型和最新的术语表一句一句重译。句子多的课要几分钟，会用掉一些翻译额度。"
+            : "用苹果翻译和最新的术语表重译（需要已经下载好翻译语言包）。"
+    }
+
+    private func saveTitle() {
+        let t = newTitle.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        update { $0.title = t }
+    }
+
+    private func deleteLesson() {
+        player.stop()
+        if let s = session { store.delete(s) }
+        dismiss()
     }
 
     // MARK: 排版
