@@ -17,8 +17,8 @@ let package = Package(
             name: "课堂同传",
             targets: ["AppModule"],
             bundleIdentifier: "com.xiaobawang.ClassInterpreter",
-            displayVersion: "1.3",
-            bundleVersion: "4",
+            displayVersion: "1.4",
+            bundleVersion: "5",
             appIcon: .placeholder(icon: .mic),
             accentColor: .presetColor(.orange),
             supportedDeviceFamilies: [

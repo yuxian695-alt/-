@@ -377,8 +377,19 @@ final class RecordingUploader: NSObject, URLSessionDataDelegate, @unchecked Send
         return URLSession(configuration: c, delegate: self, delegateQueue: nil)
     }()
 
+    /// 系统在后台把 App 叫醒交上传结果时给的回调：结果都处理完以后要调用它（主线程上读写）
+    var backgroundCompletion: (() -> Void)?
+
     /// 打开 App 时调一次：接上次没传完的后台任务的结果
     func wake() { _ = session }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        DispatchQueue.main.async {
+            let done = self.backgroundCompletion
+            self.backgroundCompletion = nil
+            done?()
+        }
+    }
 
     func upload(id: UUID, file: URL, course: String, ended: Date, replaces: String?) -> String? {
         guard var r = PCConfig.request("/class/upload", ["name": "ipad.m4a", "course": course,

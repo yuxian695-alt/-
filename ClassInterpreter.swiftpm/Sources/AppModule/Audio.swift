@@ -254,6 +254,26 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if playing { pause() } else if let p = player { p.play(); playing = true; tick() } else { play(from: position) }
     }
 
+    /// 拖进度条、点时间线：在放就从那里接着放；停着就只把位置挪过去，点播放时从那里开始
+    func seek(_ time: Double) {
+        guard !parts.isEmpty else { return }
+        let t = min(max(0, time), max(0, duration - 0.2))
+        if playing {
+            play(from: t)
+        } else {
+            player?.stop()
+            player = nil
+            position = t
+        }
+    }
+
+    /// 截图用的示例模式：没有真的录音文件，只让播放条显示出来
+    func showDemo(duration: Double, position: Double) {
+        stop()
+        parts = [Part(url: URL(fileURLWithPath: "/dev/null"), start: 0, duration: duration)]
+        self.position = position
+    }
+
     func pause() {
         player?.pause()
         playing = false

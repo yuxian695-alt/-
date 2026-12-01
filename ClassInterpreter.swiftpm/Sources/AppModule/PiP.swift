@@ -23,7 +23,16 @@ final class CaptionPiP: NSObject, ObservableObject {
 
     static var supported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
 
-    func setUp() {
+    /// 小窗的颜色跟着这门课走（压得够深，浮在别的 App 上白字也看得清）
+    private var theme: (top: UIColor, bottom: UIColor, accent: UIColor) = (
+        UIColor(red: 0.10, green: 0.10, blue: 0.12, alpha: 1),
+        UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1),
+        UIColor(red: 1, green: 0.62, blue: 0.25, alpha: 1))
+
+    func setUp(course: String = "") {
+        let art = CourseArt(course)
+        theme = (art.deep.shade(0.55).ui, art.base.shade(0.8).ui, art.light.mix(art.deep, 0.2).tint(0.25).ui)
+        lastKey = ""
         guard controller == nil, Self.supported else { return }
         displayLayer.videoGravity = .resizeAspect
         let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
@@ -60,24 +69,31 @@ final class CaptionPiP: NSObject, ObservableObject {
         let key = target + "\u{1}" + source + "\u{1}" + status
         guard force || key != lastKey else { return }
         lastKey = key
-        guard let image = Self.render(target: target, source: source, status: status),
+        guard let image = Self.render(target: target, source: source, status: status, theme: theme),
               let buffer = makeSampleBuffer(image) else { return }
         let renderer = displayLayer.sampleBufferRenderer
         if renderer.status == .failed { renderer.flush() }
         renderer.enqueue(buffer)
     }
 
-    private static func render(target: String, source: String, status: String) -> CGImage? {
+    private static func render(target: String, source: String, status: String,
+                               theme: (top: UIColor, bottom: UIColor, accent: UIColor)) -> CGImage? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            UIColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1).setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
+            // 背景：这门课的颜色，左上亮一点、右下深一点（和上课页同一个色系）
+            let colors = [theme.top.cgColor, theme.bottom.cgColor] as CFArray
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                ctx.cgContext.drawLinearGradient(g, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
+            } else {
+                theme.bottom.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+            }
             let left: CGFloat = 32, width = size.width - 64
             let status = NSAttributedString(string: status, attributes: [
                 .font: UIFont.systemFont(ofSize: 24, weight: .semibold),
-                .foregroundColor: UIColor(red: 1, green: 0.62, blue: 0.25, alpha: 1)])
+                .foregroundColor: theme.accent])
             status.draw(in: CGRect(x: left, y: 18, width: width, height: 32))
 
             let para = NSMutableParagraphStyle()
@@ -93,7 +109,7 @@ final class CaptionPiP: NSObject, ObservableObject {
             if !source.isEmpty {
                 let small = NSAttributedString(string: source, attributes: [
                     .font: UIFont.systemFont(ofSize: 30, weight: .regular),
-                    .foregroundColor: UIColor(white: 0.62, alpha: 1),
+                    .foregroundColor: UIColor(white: 1, alpha: 0.68),
                     .paragraphStyle: para])
                 small.draw(with: CGRect(x: left, y: 210, width: width, height: 76),
                            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)

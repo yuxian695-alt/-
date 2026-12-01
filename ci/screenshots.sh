@@ -1,5 +1,7 @@
 #!/bin/bash
-# 在 iPad 模拟器里用示例模式把 App 跑起来，截首页、上课、课后记录三张图。
+# 在 iPad 模拟器里用示例模式把 App 跑起来，每一页竖屏、横屏各截一张。
+# 横屏：模拟器没有命令可以转屏，App 带 -landscape 时会把界面按横屏排好、转 90° 画出来（见 Demo.swift），
+# 截完再用 sips 把图片转回来。
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/shots"
@@ -35,22 +37,44 @@ bid=com.xiaobawang.ClassInterpreter
 xcrun simctl launch "$udid" "$bid"
 sleep 20
 if pgrep -f "ClassInterpreter.app/ClassInterpreter" >/dev/null; then echo "正常启动：20 秒后仍在运行"; else echo "正常启动：App 已退出"; fi
-xcrun simctl io "$udid" screenshot "$out/normal.png"
+xcrun simctl io "$udid" screenshot "$out/0-first-launch.png"
 for f in $(find ~/Library/Logs/DiagnosticReports -iname "*ClassInterpreter*" 2>/dev/null | head -3); do
   echo "== 崩溃报告 $f"; head -80 "$f"
 done
 
-for screen in home live detail remote; do
+shoot() {   # shoot 文件名 启动参数…
+  local name=$1; shift
   xcrun simctl terminate "$udid" "$bid" >/dev/null 2>&1 || true
-  xcrun simctl launch "$udid" "$bid" -demo "$screen"
+  xcrun simctl launch "$udid" "$bid" "$@"
   sleep 12
-  xcrun simctl io "$udid" screenshot "$out/$screen.png"
-done
+  xcrun simctl io "$udid" screenshot "$out/$name.png"
+  if ! pgrep -f "ClassInterpreter.app/ClassInterpreter" >/dev/null; then echo "!! $name：App 没在运行（可能崩了）"; fi
+}
+
+shoot 1-home              -demo home
+shoot 2-live              -demo live
+shoot 3-detail            -demo detail
+shoot 4-remote            -demo remote
+shoot 5-course            -demo course
+shoot 6-start             -demo start
+shoot 7-settings          -demo settings
+shoot 8-live-landscape    -demo live   -landscape YES
+shoot 9-home-landscape    -demo home   -landscape YES
+shoot 10-detail-landscape -demo detail -landscape YES
+shoot 11-remote-landscape -demo remote -landscape YES
+shoot 12-course-landscape -demo course -landscape YES
+
+# 横屏的几张是转着画的：转回来
+for f in "$out"/*-landscape.png; do sips -r 270 "$f" >/dev/null; done
 ls -la "$out"
+
+for f in $(find ~/Library/Logs/DiagnosticReports -iname "*ClassInterpreter*" 2>/dev/null | head -3); do
+  echo "== 崩溃报告 $f"; head -120 "$f"
+done
 
 # 截图也打进日志（压成 JPEG 的 base64），方便不能下载附件时取图
 for f in "$out"/*.png; do
   n=$(basename "$f" .png)
-  sips -s format jpeg -s formatOptions 80 -Z 1600 "$f" --out "/tmp/$n.jpg" >/dev/null
+  sips -s format jpeg -s formatOptions 75 -Z 1400 "$f" --out "/tmp/$n.jpg" >/dev/null
   echo "=====BEGIN $n.jpg"; base64 -i "/tmp/$n.jpg" | fold -w 76; echo "=====END $n.jpg"
 done

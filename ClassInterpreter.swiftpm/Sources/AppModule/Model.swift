@@ -144,9 +144,22 @@ final class Store: ObservableObject {
     /// 录音还没到电脑上的课
     var pendingPC: [ClassSession] { sessions.filter { $0.needsUpload || $0.needsCaptions || $0.pcState == "uploading" } }
 
+    /// 这节课可以（再）传到电脑：配对了电脑，而且录音还没到、或字幕还没交。
+    /// 1.4 起“只在 iPad 上”的课也能手动传：本机识别上的课、上课时 App 被关掉没走完“结束”的课。
+    func canSend(_ s: ClassSession) -> Bool {
+        guard PCConfig.paired, s.pcState != "uploading" else { return false }
+        return s.needsUpload || s.needsCaptions || (s.pcState == nil && s.hasAudio)
+    }
+
     /// 把整节录音传给电脑（电脑上课时没收全、或那天电脑没开）。后台上传，切走 App 也会继续。
     func sendToPC(_ id: UUID) {
         if let s = sessions.first(where: { $0.id == id }), s.needsCaptions { sendCaptions(id); return }
+        // 只在 iPad 上的课：先记成“等着传”；录音传完以后，再把 iPad 上的字幕、星标、笔记交给电脑
+        if var s = sessions.first(where: { $0.id == id }), s.pcState == nil, s.hasAudio, PCConfig.paired {
+            s.pcState = "pending"
+            s.captionsSent = false
+            save(s)
+        }
         guard var s = sessions.first(where: { $0.id == id }), s.needsUpload || s.pcState == "uploading" else { return }
         guard !PCConfig.url.isEmpty, !PCConfig.key.isEmpty else {
             s.pcNote = "还没设置电脑地址，回家在设置里填好后点“传到电脑”"

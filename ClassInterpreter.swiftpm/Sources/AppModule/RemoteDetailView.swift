@@ -1,81 +1,64 @@
 import SwiftUI
 import UIKit
 
-/// 电脑上的一节课：双语字幕（韩语小字在上、中文粗体在下）、重点、概括、思维导图、课堂记录、问 AI、笔记。
-/// 整页铺这门课的颜色。电脑没开时显示上次存在 iPad 上的那份。
+/// 电脑上的一节课（1.4 重新设计）：和 iPad 上的课同一套样子——大封面页头、双语字幕、底部浮着的播放器。
+/// 横屏：左边字幕、右边“要点 / 概括 / 导图 / 记录 / 问 AI / 笔记”；竖屏：上面一排切换。
+/// 上课时在 iPad 上点的星标也会标在这里的字幕上和进度条上。电脑没开时显示上次存在 iPad 上的那份。
 struct RemoteDetailView: View {
     let id: Int
     @State var tab: RemoteTab
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var store: Store
     @StateObject private var player = Player()
-    @AppStorage(Prefs.fontSize) private var fontSize = 26.0
+    @AppStorage(Prefs.fontSize) private var fontSize = 30.0
+    @AppStorage(Prefs.showSource) private var showSource = true
     @State private var detail: RemoteLessonDetail?
     @State private var loading = true
     @State private var problem: String?
     @State private var jump: Int?
+    @State private var flash: Int?
+    @State private var follow = true
     @State private var query = ""
-    @State private var isWide = false
+    @State private var side: RemoteTab
 
     init(id: Int, tab: RemoteTab) {
         self.id = id
         _tab = State(initialValue: tab)
+        _side = State(initialValue: tab == .captions ? .points : tab)
     }
 
     private var lesson: RemoteLesson? { library.lessons.first { $0.id == id } }
     private var courseName: String { detail?.lookName ?? lesson?.lookName ?? "" }
     private var local: ClassSession? { lesson.flatMap { store.local(forLesson: $0) } }
+    /// 上课时在 iPad 上点过星标的时间
+    private var starTimes: [Double] { (local?.lines ?? []).filter(\.starred).map(\.start) }
 
     var body: some View {
         GeometryReader { g in
-            let wide = g.size.width >= 900
-            VStack(alignment: .leading, spacing: 14) {
-                header
+            let wide = g.size.width >= 1000
+            Group {
                 if let problem, detail == nil {
-                    Spacer()
-                    VStack(spacing: 10) {
-                        Image(systemName: "wifi.slash").font(.largeTitle)
-                        Text(problem).multilineTextAlignment(.center)
-                        Button("再试一次") { Task { await load() } }.buttonStyle(.borderedProminent).tint(.white).foregroundStyle(.black)
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    Spacer()
+                    failed(problem)
                 } else if detail == nil {
-                    Spacer()
-                    ProgressView("正在从电脑读这节课…").tint(.white).foregroundStyle(.white).frame(maxWidth: .infinity)
-                    Spacer()
+                    ProgressView("正在从电脑读这节课…")
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if wide {
-                    HStack(alignment: .top, spacing: 16) {
-                        captions.frame(maxWidth: .infinity)
-                        VStack(spacing: 10) {
-                            tabs(RemoteTab.allCases.filter { $0 != .captions })
-                            side.frame(maxHeight: .infinity, alignment: .top)
-                        }
-                        .frame(width: min(420, g.size.width * 0.36))
-                    }
+                    wideLayout
                 } else {
-                    tabs(RemoteTab.allCases)
-                    if tab == .captions { captions } else { side }
+                    narrowLayout
                 }
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 12)
-            .onAppear {
-                isWide = wide
-                if wide && tab == .captions { tab = .points }
-            }
-            .onChange(of: wide) { _, w in
-                isWide = w
-                if w && tab == .captions { tab = .points }
             }
         }
         .background(RoomBackground(course: courseName))
         .environment(\.colorScheme, .dark)
+        .tint(.white)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
+        .searchable(text: $query, prompt: "搜索字幕（韩语或中文）")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if library.syncing || loading { ProgressView().tint(.white) }
@@ -86,9 +69,13 @@ struct RemoteDetailView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if !player.isEmpty { MiniPlayer(player: player, marks: marks) }
+        }
         .task { await load() }
-        .task(id: local?.id) {
-            if let s = local, s.hasAudio { player.load(store.audioFiles(s.id)) }
+        .task(id: local?.id) { loadAudio() }
+        .onChange(of: query) { _, q in
+            if !q.isEmpty { tab = .captions }
         }
         .onDisappear { player.stop() }
     }
@@ -105,21 +92,96 @@ struct RemoteDetailView: View {
         }
     }
 
-    // MARK: 顶部
+    private func loadAudio() {
+        if Demo.screen != nil, let d = detail ?? library.cachedDetail(id) {
+            player.showDemo(duration: d.duration, position: (d.captions.dropFirst(6).first?.start ?? 0) + 0.5)
+            return
+        }
+        if let s = local, s.hasAudio { player.load(store.audioFiles(s.id)) }
+    }
+
+    private func failed(_ text: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "wifi.slash").font(.system(size: 40, weight: .semibold))
+            Text(text).multilineTextAlignment(.center)
+            Button("再试一次") { Task { await load() } }
+                .buttonStyle(SolidCapsule(fill: .white, foreground: .black))
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: 排版
+
+    private var wideLayout: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            header
+            HStack(alignment: .top, spacing: 28) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        captionRows
+                            .padding(.bottom, 24)
+                    }
+                    .scrollIndicators(.hidden)
+                    .modifier(FollowPlayback(playing: playingIndex, jump: $jump, follow: $follow, proxy: proxy))
+                }
+                .frame(maxWidth: .infinity)
+                VStack(alignment: .leading, spacing: 16) {
+                    PillPicker(items: RemoteTab.allCases.filter { $0 != .captions }, selection: $side, dark: true) { $0.rawValue }
+                    ScrollView {
+                        sideContent(side)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.bottom, 24)
+                    }
+                    .scrollIndicators(.hidden)
+                }
+                .frame(width: 400)
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 6)
+    }
+
+    private var narrowLayout: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        PillPicker(items: RemoteTab.allCases, selection: $tab, dark: true) { $0.rawValue }
+                    }
+                    if tab == .captions {
+                        captionRows
+                    } else {
+                        sideContent(tab)
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 6)
+                .padding(.bottom, 24)
+            }
+            .scrollIndicators(.hidden)
+            .modifier(FollowPlayback(playing: tab == .captions ? playingIndex : nil, jump: $jump, follow: $follow, proxy: proxy))
+        }
+    }
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 16) {
-            CourseCover(name: courseName, size: 72)
-                .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(detail?.courseName ?? lesson?.courseName ?? "").font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.8))
-                Text(detail?.title ?? lesson?.title ?? "").font(.system(size: 26, weight: .bold)).foregroundStyle(.white).lineLimit(2)
-                Text(meta).font(.footnote).foregroundStyle(.white.opacity(0.7))
+        let title = detail?.title ?? lesson?.title ?? ""
+        return LessonHeader(course: courseName, eyebrow: detail?.courseName ?? lesson?.courseName ?? "",
+                            title: title.isEmpty ? "课堂记录" : title, meta: meta, coverSize: 124) {
+            if !player.isEmpty {
+                Button { follow = true; player.toggle() } label: {
+                    Label(player.playing ? "暂停" : "播放", systemImage: player.playing ? "pause.fill" : "play.fill")
+                }
+                .buttonStyle(SolidCapsule(fill: .white, foreground: .black))
             }
-            Spacer()
-            if !player.isEmpty { playerControls }
+            Button {
+                withAnimation(.snappy(duration: 0.25)) { side = .ai; tab = .ai }
+            } label: {
+                Label("问 AI", systemImage: "sparkles")
+            }
+            .buttonStyle(SolidCapsule(fill: Color.white.opacity(0.18), foreground: .white))
         }
-        .padding(.top, 4)
     }
 
     private var meta: String {
@@ -136,44 +198,6 @@ struct RemoteDetailView: View {
         return parts.joined(separator: " · ")
     }
 
-    private var playerControls: some View {
-        HStack(spacing: 10) {
-            Button { player.toggle() } label: {
-                Image(systemName: player.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 36))
-            }
-            Text("\(TextTools.clock(player.position)) / \(TextTools.clock(player.duration))")
-                .font(.callout.monospacedDigit()).foregroundStyle(.white)
-            Menu {
-                ForEach([Float(0.75), 1, 1.25, 1.5], id: \.self) { r in
-                    Button(String(format: "%g×", r)) { player.rate = r }
-                }
-            } label: {
-                Text(String(format: "%g×", player.rate)).font(.callout.weight(.semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(.white.opacity(0.18), in: Capsule())
-            }
-        }
-        .foregroundStyle(.white)
-        .roomGlass(18, padding: 8)
-    }
-
-    private func tabs(_ list: [RemoteTab]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(list, id: \.self) { t in
-                    Button { withAnimation(.snappy) { tab = t } } label: {
-                        Text(t.rawValue)
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(tab == t ? .black : .white)
-                            .padding(.horizontal, 14).padding(.vertical, 7)
-                            .background(tab == t ? Color.white : Color.white.opacity(0.14), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
     // MARK: 双语字幕
 
     private var shownCaptions: [RemoteCaption] {
@@ -183,118 +207,124 @@ struct RemoteDetailView: View {
     }
 
     private var playingIndex: Int? {
-        guard player.playing, let caps = detail?.captions else { return nil }
+        guard !player.isEmpty, player.playing || player.position > 0, let caps = detail?.captions else { return nil }
         let t = player.position + 0.3
         return caps.last { $0.start <= t }?.i
     }
 
-    private var captions: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.white.opacity(0.6))
-                TextField("搜索字幕（韩语或中文）", text: $query).foregroundStyle(.white)
-                if !query.isEmpty { Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.foregroundStyle(.white.opacity(0.6)) }
+    @ViewBuilder private var captionRows: some View {
+        let list = shownCaptions
+        let current = playingIndex ?? flash
+        let stars = starTimes
+        LazyVStack(alignment: .leading, spacing: 2) {
+            if list.isEmpty {
+                Text(query.isEmpty ? "电脑上这节课还没有字幕（可能还在转写）。" : "没有找到“\(query)”。")
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(.top, 20)
             }
-            .padding(10)
-            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        let list = shownCaptions
-                        if list.isEmpty {
-                            Text(query.isEmpty ? "电脑上这节课还没有字幕（可能还在转写）。" : "没有找到“\(query)”。")
-                                .foregroundStyle(.white.opacity(0.75)).padding(.top, 20)
-                        }
-                        ForEach(list) { c in
-                            CaptionRow(caption: c, fontSize: fontSize * 0.78, current: c.i == playingIndex || c.i == jump,
-                                       canPlay: !player.isEmpty) {
-                                player.play(from: max(0, c.start - 0.5))
-                            }
-                            .id(c.i)
+            ForEach(list) { c in
+                TranscriptRow(time: c.start, source: c.ko, target: c.zh,
+                              starred: stars.contains { $0 >= c.start - 1 && $0 <= c.end + 1 },
+                              current: c.i == current, fontSize: fontSize * 0.8, showSource: showSource,
+                              canPlay: !player.isEmpty) { play(c) }
+                    .id(c.i)
+                    .contentShape(Rectangle())
+                    .onTapGesture { play(c) }
+                    .contextMenu {
+                        Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = "\(c.zh)\n\(c.ko)" }
+                        if !player.isEmpty {
+                            Button("从这句开始听", systemImage: "play") { play(c) }
                         }
                     }
-                    .padding(16)
-                }
-                .onChange(of: jump) { _, j in
-                    if let j { withAnimation { proxy.scrollTo(j, anchor: .center) } }
-                }
-                .onChange(of: playingIndex) { _, i in
-                    if let i { withAnimation { proxy.scrollTo(i, anchor: .center) } }
-                }
             }
-            .roomGlass(18, padding: 0)
         }
     }
 
-    /// 从“重点”“思维导图”点时间：跳到那一句（有录音就从那里放）
+    private func play(_ c: RemoteCaption) {
+        flash = c.i
+        guard !player.isEmpty else { return }
+        follow = true
+        player.play(from: max(0, c.start - 0.5))
+    }
+
+    /// 从“要点”“导图”“星标”点时间：回到字幕、滚到那一句，有录音就从那里放
     private func go(_ at: Double) {
         guard let caps = detail?.captions, let c = caps.last(where: { $0.start <= at + 0.5 }) ?? caps.first else { return }
         query = ""
+        tab = .captions
         jump = c.i
-        if !player.isEmpty { player.play(from: max(0, c.start - 0.5)) }
-        if tab != .captions && !isWide { tab = .captions }
+        play(c)
     }
 
-    // MARK: 右侧（窄屏是下面的标签页）
+    private var marks: [TimelineMark] {
+        var out = starTimes.enumerated().map { TimelineMark(id: "s\($0.offset)", at: $0.element, star: true) }
+        for (n, p) in (detail?.points ?? []).enumerated() {
+            if let at = p.at { out.append(TimelineMark(id: "p\(n)", at: at, star: false)) }
+        }
+        return out
+    }
 
-    @ViewBuilder private var side: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                switch tab {
-                case .captions, .points: pointsView
-                case .summary: textBlock(detail?.summary ?? "", empty: "电脑还没给这节课写概括。")
-                case .mindmap: mindmapView
-                case .record: textBlock(detail?.record ?? "", empty: "电脑还没整理这节课的课堂记录。")
-                case .ai: AskAIView(detail: detail)
-                case .notes: NotesView(id: id)
+    // MARK: 右边（竖屏是上面一排切换）
+
+    @ViewBuilder private func sideContent(_ t: RemoteTab) -> some View {
+        switch t {
+        case .captions, .points: pointsView
+        case .summary: textBlock(detail?.summary ?? "", empty: "电脑还没给这节课写概括。")
+        case .mindmap: mindmapView
+        case .record: textBlock(detail?.record ?? "", empty: "电脑还没整理这节课的课堂记录。")
+        case .ai: AskAIView(detail: detail)
+        case .notes: NotesView(id: id)
+        }
+    }
+
+    private var pointsView: some View {
+        let pts = detail?.points ?? []
+        let fallback = detail?.headlinePoints ?? []
+        let kw = detail?.keywords ?? []
+        let mine = (local?.lines ?? []).filter(\.starred)
+        return VStack(alignment: .leading, spacing: 16) {
+            if let topic = detail?.topic, !topic.isEmpty {
+                Text(topic)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if pts.isEmpty && fallback.isEmpty {
+                Text("电脑还没整理这节课的要点。").font(.callout).foregroundStyle(.white.opacity(0.75))
+            } else if pts.isEmpty {
+                ForEach(Array(fallback.enumerated()), id: \.offset) { _, p in PointRow(text: p, at: nil) }
+            } else {
+                ForEach(Array(pts.enumerated()), id: \.offset) { _, p in PointRow(text: p.text, at: p.at, go: { go($0) }) }
+            }
+            if !kw.isEmpty {
+                Text("关键词").font(.headline).foregroundStyle(.white.opacity(0.85)).padding(.top, 8)
+                Chips(items: kw)
+            }
+            if !mine.isEmpty {
+                Text("我上课时点的星标").font(.headline).foregroundStyle(.white.opacity(0.85)).padding(.top, 8)
+                ForEach(mine) { l in
+                    Button { go(l.start) } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(TextTools.clock(l.start))
+                                .font(.caption.monospacedDigit().weight(.bold))
+                                .foregroundStyle(Look.yellow)
+                            Text(l.target.isEmpty ? l.source : l.target)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .roomGlass(18)
-        }
-    }
-
-    @ViewBuilder private var pointsView: some View {
-        if let topic = detail?.topic, !topic.isEmpty {
-            Text(topic).font(.title3.weight(.bold)).foregroundStyle(.white)
-        }
-        let pts = detail?.points ?? []
-        if pts.isEmpty {
-            let fallback = detail?.headlinePoints ?? []
-            if fallback.isEmpty {
-                Text("电脑还没整理这节课的重点。").foregroundStyle(.white.opacity(0.75))
-            } else {
-                ForEach(fallback, id: \.self) { p in bullet(p, at: nil) }
-            }
-        } else {
-            ForEach(pts) { p in bullet(p.text, at: p.at) }
-        }
-        let kw = detail?.keywords ?? []
-        if !kw.isEmpty {
-            Text("关键词").font(.headline).foregroundStyle(.white).padding(.top, 6)
-            WrapChips(items: kw)
-        }
-    }
-
-    private func bullet(_ text: String, at: Double?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if let at {
-                Button(TextTools.clock(at)) { go(at) }
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Look.yellow, in: Capsule())
-                    .buttonStyle(.plain)
-            } else {
-                Circle().fill(Look.yellow).frame(width: 7, height: 7)
-            }
-            Text(text).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     @ViewBuilder private func textBlock(_ text: String, empty: String) -> some View {
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text(empty).foregroundStyle(.white.opacity(0.75))
+            Text(empty).font(.callout).foregroundStyle(.white.opacity(0.75))
         } else {
             MarkdownText(text: text)
         }
@@ -303,85 +333,34 @@ struct RemoteDetailView: View {
     @ViewBuilder private var mindmapView: some View {
         let groups = detail?.groups ?? []
         if groups.isEmpty {
-            Text("电脑还没画这节课的思维导图。").foregroundStyle(.white.opacity(0.75))
+            Text("电脑还没画这节课的思维导图。").font(.callout).foregroundStyle(.white.opacity(0.75))
         } else {
-            Text(detail?.mindmap?["title"]?.text ?? detail?.topic ?? detail?.title ?? "")
-                .font(.title3.weight(.bold)).foregroundStyle(.white)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(CourseArt(courseName).c2, in: Capsule())
-            ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
-                HStack(alignment: .top, spacing: 0) {
-                    Rectangle().fill(.white.opacity(0.35)).frame(width: 2).padding(.leading, 18)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(g.name).font(.headline).foregroundStyle(.white)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        ForEach(g.points) { p in bullet(p.text, at: p.at).padding(.leading, 8) }
-                    }
-                    .padding(.leading, 12)
-                    .padding(.vertical, 6)
-                }
-            }
-        }
-    }
-}
-
-/// 一句双语字幕：韩语小字在上、中文粗体在下；正在播的那句左边有黄色竖条、字更大
-struct CaptionRow: View {
-    let caption: RemoteCaption
-    let fontSize: Double
-    let current: Bool
-    let canPlay: Bool
-    let play: () -> Void
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Group {
-                if canPlay {
-                    Button(TextTools.clock(caption.start), action: play).buttonStyle(.plain)
-                        .foregroundStyle(.white)
-                } else {
-                    Text(TextTools.clock(caption.start)).foregroundStyle(.white.opacity(0.55))
-                }
-            }
-            .font(.caption.monospacedDigit().weight(.semibold))
-            .frame(width: 52, alignment: .leading)
-            .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 4) {
-                if !caption.ko.isEmpty {
-                    Text(caption.ko)
-                        .font(.system(size: max(13, fontSize * (current ? 0.7 : 0.6))))
-                        .foregroundStyle(.white.opacity(0.7))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text(caption.zh.isEmpty ? "（还没翻译）" : caption.zh)
-                    .font(.system(size: current ? fontSize * 1.12 : fontSize, weight: .bold))
-                    .foregroundStyle(caption.zh.isEmpty ? .white.opacity(0.5) : .white)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .textSelection(.enabled)
-        }
-        .padding(.leading, current ? 12 : 0)
-        .overlay(alignment: .leading) {
-            if current { RoundedRectangle(cornerRadius: 2).fill(Look.yellow).frame(width: 4) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.easeOut(duration: 0.2), value: current)
-    }
-}
-
-struct WrapChips: View {
-    let items: [String]
-    var body: some View {
-        // 简单的换行排列
-        let rows = stride(from: 0, to: items.count, by: 3).map { Array(items[$0..<min($0 + 3, items.count)]) }
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 6) {
-                    ForEach(row, id: \.self) { t in
-                        Text(t).font(.callout.weight(.semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(.white.opacity(0.16), in: Capsule())
+            VStack(alignment: .leading, spacing: 0) {
+                Text(detail?.mindmap?["title"]?.text ?? detail?.topic ?? detail?.title ?? "")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(CourseArt(courseName).c2, in: Capsule())
+                ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
+                    HStack(alignment: .top, spacing: 0) {
+                        Rectangle().fill(Color.white.opacity(0.28)).frame(width: 2).padding(.leading, 22)
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 0) {
+                                Rectangle().fill(Color.white.opacity(0.28)).frame(width: 16, height: 2)
+                                Text(g.name)
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.white.opacity(0.16), in: Capsule())
+                            }
+                            ForEach(Array(g.points.enumerated()), id: \.offset) { _, p in
+                                PointRow(text: p.text, at: p.at, go: { go($0) })
+                                    .padding(.leading, 26)
+                            }
+                        }
+                        .padding(.vertical, 12)
                     }
                 }
             }
@@ -389,36 +368,71 @@ struct WrapChips: View {
     }
 }
 
-/// 问 AI：用 iPad 本机的 Apple 智能，根据这节课的概括和字幕回答
+/// 问 AI：根据这节课的概括和字幕回答。有 Apple 智能用本机，没有就用设置里的云端模型。
 private struct AskAIView: View {
     let detail: RemoteLessonDetail?
     @State private var question = ""
-    @State private var answers: [(q: String, a: String)] = []
+    @State private var answers: [QA] = []
     @State private var working = false
 
+    struct QA: Identifiable {
+        let id = UUID()
+        let q: String
+        let a: String
+    }
+
+    private static let suggestions = ["这节课主要讲了什么？", "考试可能会考什么？", "老师布置作业了吗？"]
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("问 AI").font(.headline).foregroundStyle(.white)
-            if let why = LocalAI.unavailableReason {
-                Text(why + " 问 AI 用的是 iPad 本机的 Apple 智能，不联网、不花钱。").foregroundStyle(.white.opacity(0.75))
+        VStack(alignment: .leading, spacing: 16) {
+            if let why = AIService.unavailableReason {
+                Text(why).font(.callout).foregroundStyle(.white.opacity(0.75))
             } else {
-                HStack {
+                Text("根据这节课的概括和字幕回答（\(AIService.engineLabel)）。")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.6))
+                HStack(alignment: .bottom, spacing: 10) {
                     TextField("例如：这节课考试会考什么？", text: $question, axis: .vertical)
+                        .lineLimit(1...4)
                         .foregroundStyle(.white)
-                        .padding(10)
-                        .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .onSubmit { Task { await ask() } }
                     Button { Task { await ask() } } label: {
-                        if working { ProgressView().tint(.black) } else { Image(systemName: "arrow.up").font(.headline) }
+                        Group {
+                            if working { ProgressView().tint(.black) } else { Image(systemName: "arrow.up").font(.headline) }
+                        }
+                        .frame(width: 42, height: 42)
+                        .background(Color.white, in: Circle())
+                        .foregroundStyle(.black)
                     }
-                    .frame(width: 40, height: 40)
-                    .background(Color.white, in: Circle())
-                    .foregroundStyle(.black)
+                    .buttonStyle(.plain)
                     .disabled(working || question.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .accessibilityLabel("提问")
                 }
-                ForEach(Array(answers.enumerated().reversed()), id: \.offset) { _, qa in
+                if answers.isEmpty && !working {
+                    FlowLayout(spacing: 8) {
+                        ForEach(Self.suggestions, id: \.self) { s in
+                            Button {
+                                question = s
+                                Task { await ask() }
+                            } label: {
+                                Text(s)
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.white.opacity(0.14), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                ForEach(answers.reversed()) { qa in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(qa.q).font(.callout.weight(.semibold)).foregroundStyle(Look.yellow)
-                        Text(qa.a).foregroundStyle(.white).textSelection(.enabled)
+                        Text(qa.a).font(.body).foregroundStyle(.white).textSelection(.enabled)
                     }
                 }
             }
@@ -427,21 +441,21 @@ private struct AskAIView: View {
 
     private func ask() async {
         let q = question.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty, let d = detail else { return }
+        guard !q.isEmpty, let d = detail, !working else { return }
         working = true
         defer { working = false }
         let lines = d.captions.map { $0.zh.isEmpty ? $0.ko : $0.zh }
         do {
-            let a = try await LocalAI.answer(q, summary: d.summary, lines: lines)
-            answers.append((q, a))
+            let a = try await AIService.answer(q, summary: d.summary, lines: lines)
+            answers.append(QA(q: q, a: a))
             question = ""
         } catch {
-            answers.append((q, error.localizedDescription))
+            answers.append(QA(q: q, a: error.localizedDescription))
         }
     }
 }
 
-/// 我的笔记（只存在 iPad 上）
+/// 我的笔记（电脑上的课也能记，只存在 iPad 上）
 private struct NotesView: View {
     let id: Int
     @EnvironmentObject var library: LibraryStore
@@ -449,15 +463,17 @@ private struct NotesView: View {
     @State private var loaded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("我的笔记").font(.headline).foregroundStyle(.white)
+        VStack(alignment: .leading, spacing: 10) {
             TextEditor(text: $text)
+                .font(.body)
                 .scrollContentBackground(.hidden)
                 .foregroundStyle(.white)
-                .frame(minHeight: 220)
-                .padding(8)
-                .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            Text("笔记只存在这台 iPad 上。").font(.caption).foregroundStyle(.white.opacity(0.6))
+                .frame(minHeight: 280)
+                .padding(10)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            Text("笔记只存在这台 iPad 上。")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.55))
         }
         .onAppear { if !loaded { text = library.notes(id); loaded = true } }
         .onChange(of: text) { _, v in if loaded { library.setNotes(id, v) } }

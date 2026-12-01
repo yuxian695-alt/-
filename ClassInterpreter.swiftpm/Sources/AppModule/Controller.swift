@@ -39,6 +39,9 @@ final class LiveController: ObservableObject {
     @Published private(set) var pcGood = false
     /// 这节课走的是云端（上课页顶栏显示云朵图标）
     @Published private(set) var usingCloud = false
+    /// 正在上（或刚上完）的是哪门课：上课页的颜色和封面。下课后不清空，免得页面收起时闪成灰色。
+    @Published private(set) var courseName = ""
+    @Published private(set) var pairLabel = ""
     let now = LiveNow()
     let pip = CaptionPiP()
     private(set) var pc: PCLink?
@@ -67,6 +70,14 @@ final class LiveController: ObservableObject {
     private let cloudTranslator = CloudTranslator()
     private var cloudSystem = ""
     private var cloudWarned = false
+    /// 这节课的定稿句子交给云端翻译模型（填了翻译密钥的云端模式；云端识别起不来、改用本机识别时也照样用它翻）
+    private var cloudTranslating = false
+    /// 开始时选的是云端模式（下课后整节课交给电脑存档；云端识别中途换成本机识别也算）
+    private var cloudMode = false
+    /// 云端翻译没成功的句子：网络回来后自动补翻（每句最多再试 6 次）
+    private var retryQueue: [UUID] = []
+    private var retryCount: [UUID: Int] = [:]
+    private var nextRetry = Date.distantFuture
 
     init(store: Store, translator: TranslationService) {
         self.store = store
@@ -75,15 +86,49 @@ final class LiveController: ObservableObject {
 
     var isLive: Bool { phase == .running || phase == .paused }
 
+    /// 上课页显示的课程名
+    var courseTitle: String { CourseLook.isUnfiled(courseName) ? "未归类" : courseName }
+
+    struct StatusSummary {
+        let icon: String
+        let text: String
+        let good: Bool
+    }
+
+    /// 上课页课程名下面那一行：谁在识别、延迟多少；连接不好时 good = false
+    var statusSummary: StatusSummary {
+        if phase == .paused { return StatusSummary(icon: "pause.fill", text: "已暂停，录音也暂停了", good: true) }
+        var icon = "ipad"
+        var text = "iPad 本机识别"
+        var good = true
+        if !pcStatus.isEmpty {
+            good = pcGood
+            if usingCloud {
+                icon = good ? "cloud.fill" : "exclamationmark.icloud.fill"
+                text = good ? "云端识别中" : "云端在重连，录音照常"
+            } else {
+                icon = good ? "desktopcomputer" : "exclamationmark.triangle.fill"
+                text = good ? "电脑识别中" : "电脑没跟上，录音照常"
+            }
+        }
+        if good, let lag = current?.medianLag { text += String(format: " · 延迟 %.1f 秒", lag) }
+        return StatusSummary(icon: icon, text: text, good: good)
+    }
+
     // MARK: 开始
 
     func start(pair: LanguagePair, course: String) async {
         guard phase == .idle else { return }
+        courseName = course
+        pairLabel = pair.label
         phase = .starting
         presented = true
         notice = nil
         startError = nil
         fellBack = false
+        retryQueue = []
+        retryCount = [:]
+        nextRetry = .distantFuture
         status = "正在打开麦克风…"
         do {
             guard try await AudioCapture.requestPermission() else { throw CaptureError.noPermission }
@@ -92,8 +137,11 @@ final class LiveController: ObservableObject {
             terms = store.terms(for: course)
             liveTranslate = Prefs.bool(Prefs.liveTranslate, default: true)
             let useCloud = CloudConfig.enabled
+            cloudMode = useCloud
+            cloudTranslating = useCloud && CloudConfig.canTranslate
+            cloudSystem = cloudTranslator.system(source: pair.source, target: pair.target, course: course, terms: terms)
             // 云端翻译填了密钥就不用苹果翻译（免得弹下载语言包的窗口）
-            if !useCloud || !CloudConfig.canTranslate {
+            if !cloudTranslating {
                 translator.configure(source: pair.source, target: pair.target)
             }
 
@@ -108,11 +156,23 @@ final class LiveController: ObservableObject {
                 engineName = rec.name
                 if useCloud { engineName += CloudConfig.canTranslate ? " + 云端翻译" : " + 苹果翻译" }
             } catch {
-                // 有电脑时，本机识别只是断网时的备用：它起不来也照样上课
-                guard usePC else { throw error }
-                if let r = recognizer.get() { r.onUpdate = nil; r.onError = nil }
-                recognizer.set(nil)
-                notice = "iPad 本机识别没能启动（\(error.localizedDescription)）。现在全靠电脑识别，断网时只录音。"
+                if useCloud {
+                    // 1.3：云端起不来（密钥不对、额度用完、设置不被接受）就整节课开不了。
+                    // 现在：这节课先用 iPad 本机识别接着上，录音照常；填了翻译密钥的话仍用云端翻译。
+                    let why = error.localizedDescription
+                    if let old = recognizer.get() { old.onUpdate = nil; old.onError = nil }
+                    recognizer.set(nil)
+                    if !cloudTranslating { translator.configure(source: pair.source, target: pair.target) }
+                    let rec = try await makeRecognizer(pair, speechAuthorized: speechOK)
+                    engineName = rec.name + (cloudTranslating ? " + 云端翻译" : "")
+                    notice = "云端识别没能启动（\(why)），这节课先用 iPad 本机识别。录音照常保存。"
+                } else {
+                    // 有电脑时，本机识别只是断网时的备用：它起不来也照样上课
+                    guard usePC else { throw error }
+                    if let r = recognizer.get() { r.onUpdate = nil; r.onError = nil }
+                    recognizer.set(nil)
+                    notice = "iPad 本机识别没能启动（\(error.localizedDescription)）。现在全靠电脑识别，断网时只录音。"
+                }
             }
             // 电脑识别 / 云端：iPad 一直开着录音，也一直留一份课堂录音在本机（下课后交给电脑）
             let record = usePC || useCloud ? true : Prefs.bool(Prefs.record, default: true)
@@ -138,7 +198,7 @@ final class LiveController: ObservableObject {
             try cap.start(recordTo: record ? store.segmentFolder(s.id) : nil)
             capture = cap
             pc?.start()
-            pip.setUp()
+            pip.setUp(course: course)
             store.save(s)
             lastSave = Date()
             UIApplication.shared.isIdleTimerDisabled = true
@@ -174,7 +234,6 @@ final class LiveController: ObservableObject {
         try await r.start()
         cloud = r
         usingCloud = true
-        cloudSystem = cloudTranslator.system(source: pair.source, target: pair.target, course: course, terms: terms)
         return r
     }
 
@@ -241,7 +300,7 @@ final class LiveController: ObservableObject {
             self.attach(r)
             do {
                 try await r.start()
-                self.current?.engine = r.name
+                self.current?.engine = r.name + (self.cloudTranslating ? " + 云端翻译" : "")
             } catch {
                 self.notice = "识别停了：\(error.localizedDescription)。请结束后重新开始。"
             }
@@ -326,7 +385,7 @@ final class LiveController: ObservableObject {
     }
 
     private func translate(_ line: Line, extraLag: Double, arrived: Date) {
-        if cloud != nil, CloudConfig.canTranslate {
+        if cloudTranslating {
             cloudTranslate(line, extraLag: extraLag, arrived: arrived)
             return
         }
@@ -344,8 +403,10 @@ final class LiveController: ObservableObject {
         }
     }
 
-    /// 云端翻译：带上前两句当上下文；失败重试一次，还不行就只留原文（录音照常保存）
-    private func cloudTranslate(_ line: Line, extraLag: Double, arrived: Date) {
+    /// 云端翻译：带上前两句当上下文；失败重试一次，还不行先只留原文，排进补翻队列，
+    /// 网络或额度回来后自动补上（每句最多补 6 次）。录音照常保存。
+    /// retry = true 是补翻：不记延迟，免得“说完到出中文”的中位数被拉大。
+    private func cloudTranslate(_ line: Line, extraLag: Double, arrived: Date, retry: Bool = false) {
         let lines = current?.lines ?? []
         let idx = lines.firstIndex { $0.id == line.id } ?? lines.count
         let previous = lines[..<idx].filter { !$0.target.isEmpty }.suffix(2).map { ($0.source, $0.target) }
@@ -367,23 +428,47 @@ final class LiveController: ObservableObject {
             guard let self else { return }
             self.inFlight -= 1
             guard let out else {
+                let tries = (self.retryCount[line.id] ?? 0) + 1
+                self.retryCount[line.id] = tries
+                if tries <= 6, self.cloudTranslating, self.current != nil {
+                    self.retryQueue.append(line.id)
+                }
+                // 失败了就先歇 20 秒再补，免得断网时一直白试
+                self.nextRetry = self.retryQueue.isEmpty ? .distantFuture : Date().addingTimeInterval(20)
                 if !self.cloudWarned, let failure {
                     self.cloudWarned = true
-                    self.notice = "翻译出错：\(failure.localizedDescription)。原文字幕和录音照常保存。"
+                    self.notice = "翻译暂时出错（\(failure.localizedDescription)）。原文和录音照常保存，网络好了会自动补翻。"
                 }
                 return
             }
             guard let i = self.current?.lines.firstIndex(where: { $0.id == line.id }) else { return }
             self.current?.lines[i].target = out
-            self.current?.lines[i].lag = max(0, extraLag) + Date().timeIntervalSince(arrived)
+            if !retry { self.current?.lines[i].lag = max(0, extraLag) + Date().timeIntervalSince(arrived) }
             self.dirty = true
+            // 刚翻成功：网络和额度回来了，排着的马上开始补
+            if !self.retryQueue.isEmpty { self.nextRetry = min(self.nextRetry, Date().addingTimeInterval(1)) }
         }
+    }
+
+    /// 每次只补一句，补完一句隔 2 秒再补下一句
+    private func retryFailedTranslations() {
+        guard cloudTranslating, !retryQueue.isEmpty, Date() >= nextRetry, inFlight < 3 else { return }
+        let id = retryQueue.removeFirst()
+        nextRetry = retryQueue.isEmpty ? .distantFuture : Date().addingTimeInterval(2)
+        guard let line = current?.lines.first(where: { $0.id == id }), line.target.isEmpty else { return }
+        cloudTranslate(line, extraLag: 0, arrived: Date(), retry: true)
+    }
+
+    /// 只在真的变了时才赋值：@Published 每赋一次值，整个上课页就重画一遍（1.3 每秒白白重画 5 次，费电）
+    private func setLink(_ text: String, _ good: Bool) {
+        if pcStatus != text { pcStatus = text }
+        if pcGood != good { pcGood = good }
     }
 
     /// 老师还没说完就先翻：最多每 0.45 秒一次，而且要多出几个字才再翻。
     /// 云端模式不做（免费额度按次数算，边说边译太费），只显示正在说的原文。
     private func sendVolatile(force: Bool) {
-        guard liveTranslate, cloud == nil, translator.state == .ready, !pcCaptioning else { return }
+        guard liveTranslate, !cloudTranslating, translator.state == .ready, !pcCaptioning else { return }
         let text = now.source
         guard TextTools.letterCount(text) >= 2, text != lastVolatileSent else { return }
         let at = Date()
@@ -414,19 +499,17 @@ final class LiveController: ObservableObject {
         guard let capture else { return }
         now.elapsed = capture.elapsed
         now.level = levelBox.get()
-        now.gainDb = capture.gainDb
-        if let cloud {
-            pcStatus = cloud.statusText
-            pcGood = cloud.healthy
-        }
+        let gain = capture.gainDb
+        if now.gainDb != gain { now.gainDb = gain }
+        if let cloud { setLink(cloud.statusText, cloud.healthy) }
         if let pc {
-            pcStatus = pc.statusText
-            pcGood = pc.healthy
+            setLink(pc.statusText, pc.healthy)
             if pc.healthy {
-                now.source = pc.partialSource
-                now.target = pc.partialTarget
+                if now.source != pc.partialSource { now.source = pc.partialSource }
+                if now.target != pc.partialTarget { now.target = pc.partialTarget }
             }
         }
+        retryFailedTranslations()
         updatePiP()
         if !pcCaptioning, !now.source.isEmpty, now.source != lastVolatileSent, Date().timeIntervalSince(lastVolatileAt) >= 0.45 {
             sendVolatile(force: true)
@@ -499,14 +582,21 @@ final class LiveController: ObservableObject {
 
     /// 截图用的示例模式（见 Demo.swift）：不开麦克风，只把示例字幕摆出来
     func showDemo(_ s: ClassSession, source: String, target: String, elapsed: Double) {
+        courseName = s.course
+        pairLabel = LanguagePair.all[0].label
         current = s
         phase = .running
         presented = true
+        usingCloud = true
+        pcStatus = "云端识别中"
+        pcGood = true
         now.source = source
         now.target = target
         now.elapsed = elapsed
         now.level = 0.35
         now.gainDb = 18
+        pip.setUp(course: s.course)
+        pip.show(target: s.lines.last?.target ?? "", source: source, status: "云端识别 · \(TextTools.clock(elapsed))", force: true)
     }
 
     // MARK: 上课中的操作
@@ -562,8 +652,8 @@ final class LiveController: ObservableObject {
             if let pcGotAll {
                 s.pcState = pcGotAll ? "received" : "pending"
                 s.pcNote = pcGotAll ? "电脑已实时收到整节课，正在精翻和整理" : "电脑没收全，录音合并好后自动传过去"
-            } else if usingCloud, PCConfig.paired {
-                // 云端上的课：录音合并好后交给电脑存档、精翻、写概括；电脑没开就等下次连上
+            } else if cloudMode, PCConfig.paired {
+                // 云端上的课（中途换成本机识别的也算）：录音合并好后交给电脑存档、精翻、写概括；电脑没开就等下次连上
                 s.pcState = "pending"
                 s.captionsSent = false
                 s.pcNote = "字幕已在 iPad 上翻好；录音合并后会传到电脑存档整理"
@@ -594,6 +684,9 @@ final class LiveController: ObservableObject {
         pcGood = false
         cloud = nil
         usingCloud = false
+        cloudTranslating = false
+        cloudMode = false
+        retryQueue = []
         pip.tearDown()
         capture?.stop()
         capture = nil
@@ -643,7 +736,11 @@ final class Readiness: ObservableObject {
     }
 
     func refresh(_ pair: LanguagePair, translator: TranslationService) async {
-        if let why = LocalAI.unavailableReason { ai = .unavailable(why) } else { ai = .ready("课后概括、解释句子可用") }
+        if let why = AIService.unavailableReason {
+            ai = .unavailable(why)
+        } else {
+            ai = .ready("课后概括、解释句子、问 AI 可用（\(AIService.engineLabel)）")
+        }
         if !downloading { speech = await Self.speechState(pair) }
         translation = await Self.translationState(pair, translator)
     }

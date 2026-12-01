@@ -3,6 +3,7 @@ import UIKit
 
 @main
 struct ClassInterpreterApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store: Store
     @StateObject private var translator: TranslationService
     @StateObject private var live: LiveController
@@ -33,6 +34,16 @@ struct ClassInterpreterApp: App {
     }
 }
 
+/// 下课后录音在后台传电脑：传完时 App 可能已经被系统收起来了，系统会把 App 叫醒交结果。
+/// 要把系统给的“完成回调”交还回去（1.3 没有这一步，系统会认为 App 没处理完）。
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        RecordingUploader.shared.backgroundCompletion = completionHandler
+        RecordingUploader.shared.wake()
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var translator: TranslationService
@@ -57,8 +68,8 @@ struct RootView: View {
             .task {
                 if Demo.screen != nil { Demo.seedLibrary(library) }
                 if Demo.screen == "live" {
-                    live.showDemo(Demo.liveSession(), source: "다음 주까지 교재 3장을 읽어 오시고",
-                                  target: "下周之前请读完教材第三章，", elapsed: 754)
+                    // 云端模式的样子：老师这句还没说完，只有韩语；说完一句才出中文
+                    live.showDemo(Demo.liveSession(), source: "다음 주까지 교재 3장을 읽어 오시고", target: "", elapsed: 754)
                     return
                 }
                 if Demo.screen == nil {
@@ -83,10 +94,4 @@ struct ShareSheet: UIViewControllerRepresentable {
 struct ShareItems: Identifiable {
     let id = UUID()
     let urls: [URL]
-}
-
-extension View {
-    func panel() -> some View {
-        self.roomGlass(16)
-    }
 }

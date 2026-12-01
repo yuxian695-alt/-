@@ -147,6 +147,16 @@ struct SettingsView: View {
                          ? "选“云端”时，上课的声音会发给 Deepgram 听写，文字发给翻译服务翻译，费用和隐私规则由这两家决定。录音和字幕存在这台设备上，配对后再存到你自己的电脑。"
                          : "选“电脑”或“本机”时，声音只传给你自己的电脑或留在本机，不经过别的服务器，也不收费。")
                         .font(.callout)
+                    Text("课后“整理这节课”“解释这句”“问 AI”：有 Apple 智能时在本机做；没有的话，如果填了翻译密钥，会把这节课的字幕发给同一个翻译服务来整理。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Section {
+                    HStack {
+                        Text("版本")
+                        Spacer()
+                        Text(AppInfo.version).foregroundStyle(.secondary)
+                    }
                 }
             }
             .navigationTitle("设置")

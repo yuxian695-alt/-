@@ -74,10 +74,11 @@ enum CloudConfig {
 }
 
 enum CloudError: LocalizedError {
-    case badKey, noKey, http(Int, String), quota
+    case badKey, badRequest, noKey, http(Int, String), quota
     var errorDescription: String? {
         switch self {
         case .badKey: return "Deepgram 密钥不对，或者额度用完了（到 设置 里检查）"
+        case .badRequest: return "Deepgram 不接受这次的识别设置（错误 400），可能是这个语言暂时不支持"
         case .noKey: return "还没有填翻译用的密钥（设置 → 云端识别）"
         case .quota: return "翻译服务的免费额度暂时用完了"
         case .http(let c, let m): return m.isEmpty ? "云端返回错误 \(c)" : m
@@ -119,7 +120,10 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
     private var lastSend = Date()
     private var failures = 0
     private var everOpened = false
-    private var rejected = false          // 密钥不对 / 没额度：不再重连
+    private var rejected = false          // 密钥不对 / 没额度 / 设置不被接受：不再重连
+    private var badRequest = false        // 被拒的原因是 400（参数、语言），不是密钥
+    private var model = "nova-3"          // 400 时退回上一代 nova-2 再试一次
+    private var useKeyterms = true        // 术语提示只有 nova-3 支持
     private var closeWaiter: CheckedContinuation<Void, Never>?
 
     // 下面这些只在主线程用：把 Deepgram 一小块一小块的定稿拼成整句
@@ -140,9 +144,10 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
     }
 
     private func url() -> URL {
+        let (m, withTerms) = lock.withLock { (model, useKeyterms) }
         var c = URLComponents(string: "wss://api.deepgram.com/v1/listen")!
         var q: [URLQueryItem] = [
-            .init(name: "model", value: "nova-3"),
+            .init(name: "model", value: m),
             .init(name: "language", value: language),
             .init(name: "encoding", value: "linear16"),
             .init(name: "sample_rate", value: "16000"),
@@ -154,7 +159,9 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
             .init(name: "utterance_end_ms", value: "1200"),
             .init(name: "mip_opt_out", value: "true")
         ]
-        for t in keyterms { q.append(.init(name: "keyterm", value: t)) }
+        if withTerms {
+            for t in keyterms { q.append(.init(name: "keyterm", value: t)) }
+        }
         c.queryItems = q
         return c.url!
     }
@@ -168,11 +175,12 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
         // 等最多 8 秒看能不能连上：密钥不对就直接报错；只是没网就照常上课（声音排队，连上后补发）
         let deadline = Date().addingTimeInterval(8)
         while Date() < deadline {
-            let (open, bad) = lock.withLock { (isOpen, rejected) }
+            let (open, bad, badReq) = lock.withLock { (isOpen, rejected, badRequest) }
             if open { return }
             if bad {
                 lock.withLock { running = false }
-                throw CloudError.badKey
+                session.finishTasksAndInvalidate()
+                throw badReq ? CloudError.badRequest : CloudError.badKey
             }
             try? await Task.sleep(nanoseconds: 150_000_000)
         }
@@ -198,6 +206,8 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
         }
         await MainActor.run { self.flushSentence() }
         lock.withLock { socket = nil; isOpen = false; queue = []; queuedBytes = 0 }
+        // URLSession 会一直抓着它的 delegate（就是这个识别器）不放：下课后明确放掉，不然每节课漏一个
+        session.finishTasksAndInvalidate()
     }
 
     private func resumeCloseWaiter() {
@@ -256,15 +266,30 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
             isOpen = false
             socket = nil
             if code == 401 || code == 402 || code == 403 { rejected = true }
+            var quick = false
+            if code == 400 && !everOpened {
+                // 1.3 把 400 当成“网络断了一下”无限重连，上课页一直显示重连、看不出真正原因。
+                // 现在：先退回 nova-2、去掉术语提示再试一次；还不行就停下并说清楚原因。
+                if model != "nova-2" {
+                    model = "nova-2"
+                    useKeyterms = false
+                    quick = true
+                } else {
+                    rejected = true
+                    badRequest = true
+                }
+            }
             failures += 1
-            return (true, running && !rejected, min(8.0, 0.5 * pow(2.0, Double(min(failures, 4)))))
+            let delay = quick ? 0.2 : min(8.0, 0.5 * pow(2.0, Double(min(failures, 4))))
+            return (true, running && !rejected, delay)
         }
         guard current else { return }
         resumeCloseWaiter()
-        let (bad, opened) = lock.withLock { (rejected, everOpened) }
+        let (bad, opened, badReq) = lock.withLock { (rejected, everOpened, badRequest) }
         if bad {
-            setStatus("Deepgram 拒绝连接：密钥不对或额度用完了。录音照常保存。")
-            if opened { DispatchQueue.main.async { self.onError?(CloudError.badKey) } }
+            setStatus(badReq ? "Deepgram 不接受这次的识别设置（400）。录音照常保存。"
+                             : "Deepgram 拒绝连接：密钥不对或额度用完了。录音照常保存。")
+            if opened { DispatchQueue.main.async { self.onError?(badReq ? CloudError.badRequest : CloudError.badKey) } }
             return
         }
         guard shouldRetry else { return }
@@ -445,6 +470,17 @@ final class CloudTranslator: @unchecked Sendable {
         return t
     }
 
+    /// 课后整理（概括、解释、问 AI）：同一个接口、同一组模型，问一次答一次
+    func complete(system: String, user: String, maxTokens: Int) async throws -> String {
+        let key = CloudConfig.llmKey
+        guard !key.isEmpty else { throw CloudError.noKey }
+        let out = try await chat([["role": "system", "content": system], ["role": "user", "content": user]],
+                                 key: key, maxTokens: maxTokens)
+        let t = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { throw CloudError.http(0, "云端模型这次没有回答，请再试一次") }
+        return t
+    }
+
     private func chat(_ messages: [[String: String]], key: String, maxTokens: Int) async throws -> String {
         var base = CloudConfig.llmBase
         while base.hasSuffix("/") { base.removeLast() }
@@ -470,9 +506,11 @@ final class CloudTranslator: @unchecked Sendable {
             }
             let why = ((json?["error"] as? [String: Any])?["message"] as? String) ?? ""
             lastError = code == 429 ? CloudError.quota : CloudError.http(code, why)
-            guard code == 429 || code == 404 || code >= 500 else { break }
+            // 模型下线了 / 名字不对（404，或 400 里说的是模型的问题）：1.3 遇到 400 直接放弃，不会换下一个模型
+            let modelGone = code == 404 || (code == 400 && why.range(of: "model", options: .caseInsensitive) != nil)
+            guard code == 429 || modelGone || code >= 500 else { break }
             // 这个模型今天的免费额度用完了 / 下线了：歇一会儿，换下一个
-            let rest: Double = code == 404 ? 3600 : (why.range(of: "day|TPD|RPD", options: .regularExpression) != nil ? 1800 : 20)
+            let rest: Double = modelGone ? 3600 : (why.range(of: "day|TPD|RPD", options: .regularExpression) != nil ? 1800 : 20)
             lock.withLock { resting[model] = Date().addingTimeInterval(rest) }
         }
         throw lastError

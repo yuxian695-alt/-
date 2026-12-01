@@ -17,11 +17,14 @@ enum CourseLook {
     ]
     static let grey = ["#d9d9de", "#8e8e93", "#a1a1a6"]
 
+    /// 顺序和电脑版 khu/design.py 的 topic_icon 一样（2026-11-24 起“历史”排在“文化”前面：
+    /// “韩国的历史与文化”是紫色柱子，不是绿色音符）
     private static let keywords: [([String], Icon)] = [
         (["观光", "旅游", "관광", "여행"], .plane),
         (["经营", "经济", "管理", "会计", "营销", "경영", "경제"], .chart),
-        (["文化", "娱乐", "音乐", "艺术", "电影", "문화", "엔터"], .note),
-        (["历史", "韩国", "역사", "한국사"], .column),
+        (["历史", "역사", "한국사"], .column),
+        (["文化", "文娱", "娱乐", "音乐", "艺术", "电影", "문화", "엔터"], .note),
+        (["韩国"], .column),
         (["语", "韩语", "어학", "언어"], .bubble)
     ]
 
@@ -68,7 +71,9 @@ enum CourseLook {
         return compact.isEmpty ? "课堂" : String(compact.prefix(2))
     }
 
-    /// 电脑给的时间：可能是 ISO 时间、"2026-11-30 12:01:02" 或只有日期。没写时区的按电脑所在的北京时间算。
+    /// 电脑给的时间：可能是 ISO 时间、"2026-11-30 12:01:02" 或只有日期。
+    /// 没写时区的按韩国时间算：电脑上的小霸王从 11-25 起把上课时间都存成韩国的课表时间（semester.SCHOOL_TZ），
+    /// 以前按北京时间读会晚一个小时，iPad 上的录音也因此对不上电脑上的那节课。
     static func parseDate(_ text: String) -> Date? {
         let t = text.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty else { return nil }
@@ -79,7 +84,7 @@ enum CourseLook {
         if let d = iso.date(from: t) { return d }
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        df.timeZone = TimeZone(identifier: "Asia/Seoul")
         let cleaned = String(t.replacingOccurrences(of: "T", with: " ").prefix(19))
         for f in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd", "yyyy/MM/dd HH:mm", "yyyy/MM/dd"] {
             df.dateFormat = f
