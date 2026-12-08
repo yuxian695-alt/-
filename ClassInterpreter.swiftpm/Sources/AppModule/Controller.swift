@@ -78,6 +78,10 @@ final class LiveController: ObservableObject {
     private var retryQueue: [UUID] = []
     private var retryCount: [UUID: Int] = [:]
     private var nextRetry = Date.distantFuture
+    /// 麦克风看门狗（见 GainControl.swift）：上课中麦克风停了就自动重接
+    private var micDog = MicWatchdog()
+    private var micTold = false
+    private var micTrouble = false
 
     init(store: Store, translator: TranslationService) {
         self.store = store
@@ -129,6 +133,9 @@ final class LiveController: ObservableObject {
         retryQueue = []
         retryCount = [:]
         nextRetry = .distantFuture
+        micDog = MicWatchdog()
+        micTold = false
+        micTrouble = false
         status = "正在打开麦克风…"
         do {
             guard try await AudioCapture.requestPermission() else { throw CaptureError.noPermission }
@@ -320,6 +327,31 @@ final class LiveController: ObservableObject {
         let rangeStart = u.start.map { $0 + offset }
         let rangeEnd = u.end.map { $0 + offset }
 
+        // 云端识别自己把小块拼成了整句（Cloud.swift 里的 SentenceJoiner）：
+        // 临时结果只显示，不再按“1 秒没变”“停了 1.3 秒”另外切（1.4 就是这样把一句话切成好几截）
+        if cloud != nil {
+            if !u.isFinal {
+                if showLocal {
+                    now.source = text
+                    if text.isEmpty { now.target = "" }
+                    sendVolatile(force: false)
+                }
+                return
+            }
+            volatileGen += 1
+            if showLocal {
+                now.source = ""
+                now.target = ""
+            }
+            lastVolatileSent = ""
+            translator.dropVolatile()
+            guard !TextTools.isFiller(text) else { return }
+            let all = TextTools.letterCount(text)
+            let (s, e) = Self.span(rangeStart, rangeEnd, from: 0, to: all, of: all, heard: heard)
+            addLines(text, start: s, end: e, heard: heard)
+            return
+        }
+
         if !u.isFinal {
             volatileRange = (rangeStart, rangeEnd)
             // 老师一直讲不停、引擎迟迟不定稿时：讲到句尾、而且 1 秒没变的那部分先定下来去翻译
@@ -509,13 +541,16 @@ final class LiveController: ObservableObject {
                 if now.target != pc.partialTarget { now.target = pc.partialTarget }
             }
         }
+        watchMic(capture)
+        // 云端：老师 3 秒没再出声，还没凑成整句的那段也交出去翻译
+        cloud?.idleCheck()
         retryFailedTranslations()
         updatePiP()
         if !pcCaptioning, !now.source.isEmpty, now.source != lastVolatileSent, Date().timeIntervalSince(lastVolatileAt) >= 0.45 {
             sendVolatile(force: true)
         }
-        // 老师停下来了、引擎还没定稿：把正在显示的这段先定下来
-        if phase == .running, !pcCaptioning, let piece = soft.idle(at: Date().timeIntervalSinceReferenceDate) {
+        // 老师停下来了、引擎还没定稿：把正在显示的这段先定下来（云端自己拼整句，不走这里）
+        if phase == .running, !pcCaptioning, cloud == nil, let piece = soft.idle(at: Date().timeIntervalSinceReferenceDate) {
             let all = TextTools.letterCount(soft.committed)
             let before = all - TextTools.letterCount(piece)
             let heard = capture.elapsed
@@ -534,6 +569,22 @@ final class LiveController: ObservableObject {
             dirty = false
             lastSave = Date()
         }
+    }
+
+    /// 上课中（没暂停）麦克风 3 秒没送来声音：自动重新接上；接不上就每 5 秒再试，并在上课页说一声
+    private func watchMic(_ capture: AudioCapture) {
+        guard phase == .running,
+              micDog.check(quiet: capture.quietFor, running: capture.engineRunning, at: Date().timeIntervalSinceReferenceDate)
+        else { return }
+        let ok = capture.restart(report: false)
+        if ok, micTrouble || !micTold {
+            notice = "麦克风刚才断了，已自动重新接上，录音接着录。"
+            micTold = true
+        } else if !ok, !micTrouble {
+            notice = "麦克风被别的 App 占着（比如正在放视频、音乐或语音），正在自动重试。关掉那个声音就能接着录。"
+            micTold = true
+        }
+        micTrouble = !ok
     }
 
     // MARK: 电脑识别的结果
@@ -609,9 +660,18 @@ final class LiveController: ObservableObject {
             volatileGen += 1
             now.source = ""
             now.target = ""
+            // 让云端马上把暂停前最后几个字定稿（不然要等继续后才出来）
+            cloud?.finalizeNow()
         } else if phase == .paused {
+            // 休息时麦克风可能被别的 App 占用后停了：先确认还在录，停了就重新接上（1.4 继续后录不到声音就是这里）
+            let ok = capture.ensureRunning()
             capture.paused = false
             phase = .running
+            micTrouble = !ok
+            if !ok {
+                notice = "麦克风被别的 App 占着（比如正在放视频、音乐或语音），正在自动重试。关掉那个声音就能接着录。"
+                micTold = true
+            }
         }
     }
 

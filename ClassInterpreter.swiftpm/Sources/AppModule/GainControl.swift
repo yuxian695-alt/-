@@ -70,3 +70,31 @@ public final class GainControl {
         return min(1, peak * g)
     }
 }
+
+/// 麦克风看门狗。1.4 实际上课时：教授休息十分钟、点了“暂停”，回来点“继续”后再也录不到声音——
+/// 休息时别的 App（视频、音乐、语音消息）占用了声音，系统停掉了我们的麦克风，却不一定发“用完了”的通知。
+/// 上课中（没暂停）超过 quietFor 秒没收到声音（麦克风停了，或者送来的全是 0），就该重新接麦克风；
+/// 两次重接至少隔 retryEvery 秒，接不上时不要一直狂试。
+public struct MicWatchdog {
+    public var quietFor: Double
+    public var retryEvery: Double
+    private var lastAttempt = -Double.infinity
+
+    public init(quietFor: Double = 3, retryEvery: Double = 5) {
+        self.quietFor = quietFor
+        self.retryEvery = retryEvery
+    }
+
+    /// 每 0.2 秒问一次：现在要不要重新接麦克风。quiet = 多少秒没收到声音；running = 声音引擎还在不在跑。
+    public mutating func check(quiet: Double, running: Bool, at now: Double) -> Bool {
+        guard !running || quiet >= quietFor else { return false }
+        guard now - lastAttempt >= retryEvery else { return false }
+        lastAttempt = now
+        return true
+    }
+
+    /// 点“继续”时：麦克风停了、或者刚才 1.5 秒都没有声音块进来，马上重接（不等看门狗）。
+    public static func needsRestartOnResume(sinceLastBuffer: Double, running: Bool) -> Bool {
+        !running || sinceLastBuffer > 1.5
+    }
+}

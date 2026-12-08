@@ -123,4 +123,13 @@ final class SoftCommitTests: XCTestCase {
         XCTAssertEqual(s.volatile("오늘은 수요와 공급을 배웁니다", at: 3.1).rest, "")
         XCTAssertEqual(s.final("오늘은 수요와 공급을 배웁니다."), "")
     }
+
+    func testHalfSentenceWaitsLongerBeforeCommitting() {
+        var s = SoftCommitter(stableFor: 1.0, pauseFor: 1.3, halfPauseFor: 3.0)
+        _ = s.volatile("그래서 삼성전자가", at: 0)
+        // 半句话：停 1.3 秒不切（1.4 在这里切，字幕从句子中间断开）
+        XCTAssertNil(s.idle(at: 1.8))
+        XCTAssertNil(s.idle(at: 2.9))
+        XCTAssertEqual(s.idle(at: 3.1), "그래서 삼성전자가")
+    }
 }

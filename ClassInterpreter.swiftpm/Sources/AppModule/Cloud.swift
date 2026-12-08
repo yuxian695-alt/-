@@ -126,10 +126,9 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
     private var useKeyterms = true        // 术语提示只有 nova-3 支持
     private var closeWaiter: CheckedContinuation<Void, Never>?
 
-    // 下面这些只在主线程用：把 Deepgram 一小块一小块的定稿拼成整句
-    private var sentence = ""
-    private var sentenceStart: Double?
-    private var sentenceEnd: Double?
+    // 只在主线程用：把 Deepgram 一小块一小块的定稿拼成完整的句子（见 TextTools.swift）
+    private var joiner = SentenceJoiner()
+    private static func clock() -> Double { Date().timeIntervalSinceReferenceDate }
 
     /// 上课页顶上显示的状态
     private var status = "正在连接云端…"
@@ -188,7 +187,7 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
     }
 
     func finish() async {
-        await MainActor.run { self.flushSentence() }
+        await MainActor.run { self.flushAll() }
         let ws: URLSessionWebSocketTask? = lock.withLock {
             running = false
             return isOpen ? socket : nil
@@ -204,7 +203,7 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
         } else {
             lock.withLock { socket?.cancel(with: .goingAway, reason: nil) }
         }
-        await MainActor.run { self.flushSentence() }
+        await MainActor.run { self.flushAll() }
         lock.withLock { socket = nil; isOpen = false; queue = []; queuedBytes = 0 }
         // URLSession 会一直抓着它的 delegate（就是这个识别器）不放：下课后明确放掉，不然每节课漏一个
         session.finishTasksAndInvalidate()
@@ -300,8 +299,8 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
             default: return "网络断了一下"
             }
         } ?? "网络断了一下"
+        // 手上没拼完的半句不急着交：断一两秒就连上的话，下一块接着拼；断得久，3 秒后 idleCheck 会交出去
         setStatus("\(why)，正在重连（声音在排队，不会丢）")
-        DispatchQueue.main.async { self.flushSentence() }
         DispatchQueue.global().asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.lock.withLock({ self.running && self.socket == nil }) else { return }
             self.connect()
@@ -332,7 +331,8 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
     private func handle(_ m: [String: Any], ws: URLSessionWebSocketTask) {
         let type = m["type"] as? String ?? ""
         if type == "Metadata" { resumeCloseWaiter(); return }
-        if type == "UtteranceEnd" { DispatchQueue.main.async { self.flushSentence() }; return }
+        // 老师停了 1.2 秒：手上这段像一句说完的话就交出去；还是半句就再等等（老师常常想一下接着说）
+        if type == "UtteranceEnd" { DispatchQueue.main.async { self.utteranceEnded() }; return }
         if type == "Error" {
             setStatus("云端识别出错：" + ((m["description"] as? String) ?? (m["variant"] as? String) ?? ""))
             return
@@ -349,35 +349,48 @@ final class DeepgramRecognizer: NSObject, LiveRecognizer, URLSessionWebSocketDel
         DispatchQueue.main.async { self.result(text, s, e, isFinal: isFinal, speechFinal: speechFinal) }
     }
 
-    /// 主线程：Deepgram 每隔几秒给一块定稿，拼成整句再交出去（半句话翻出来不通顺）。
+    /// 主线程：Deepgram 老师一停顿（0.4 秒）就给一块定稿，常常是半句话。
+    /// 1.4 一停顿就把手上的当成一句交出去，字幕会从一句话的中间断开；现在交给 SentenceJoiner 拼成整句。
     private func result(_ text: String, _ s: Double, _ e: Double, isFinal: Bool, speechFinal: Bool) {
         if !isFinal {
-            guard !text.isEmpty || !sentence.isEmpty else { return }
-            let shown = sentence.isEmpty ? text : (text.isEmpty ? sentence : sentence + " " + text)
-            onUpdate?(RecognitionUpdate(text: shown, isFinal: false, start: sentenceStart ?? s, end: e))
+            guard !text.isEmpty || !joiner.pending.isEmpty else { return }
+            if !text.isEmpty { joiner.heard(at: Self.clock()) }
+            let held = joiner.pending
+            let shown = held.isEmpty ? text : (text.isEmpty ? held : held + " " + text)
+            onUpdate?(RecognitionUpdate(text: shown, isFinal: false, start: joiner.start ?? s, end: e))
             return
         }
-        if !text.isEmpty {
-            if sentenceStart == nil { sentenceStart = s }
-            sentenceEnd = e
-            sentence = sentence.isEmpty ? text : sentence + " " + text
-        }
-        let ended = sentence.last.map { ".?!。？！…".contains($0) } ?? false
-        if speechFinal || (ended && sentence.count >= 10) || sentence.count > 100 {
-            flushSentence()
-        } else if !sentence.isEmpty {
-            onUpdate?(RecognitionUpdate(text: sentence, isFinal: false, start: sentenceStart, end: sentenceEnd))
-        }
+        let pieces = joiner.add(text, start: s, end: e, pause: speechFinal, at: Self.clock())
+        emit(pieces, showRest: true)
     }
 
-    private func flushSentence() {
-        let t = sentence.trimmingCharacters(in: .whitespaces)
-        let s = sentenceStart, e = sentenceEnd
-        sentence = ""
-        sentenceStart = nil
-        sentenceEnd = nil
-        guard !t.isEmpty else { return }
-        onUpdate?(RecognitionUpdate(text: t, isFinal: true, start: s, end: e))
+    private func utteranceEnded() {
+        emit(joiner.add("", start: nil, end: nil, pause: true, at: Self.clock()), showRest: false)
+    }
+
+    /// 主线程，每 0.2 秒（上课页的计时器）：老师 3 秒没再出声，还没凑成整句的那段也交出去
+    func idleCheck() {
+        emit(joiner.idle(at: Self.clock()), showRest: false)
+    }
+
+    private func flushAll() {
+        emit(joiner.flush(), showRest: false)
+    }
+
+    /// 点暂停时：让 Deepgram 马上把已经收到的声音全部定稿（不然最后几个字要等继续后才出来）
+    func finalizeNow() {
+        let ws: URLSessionWebSocketTask? = lock.withLock { isOpen ? socket : nil }
+        ws?.send(.string("{\"type\":\"Finalize\"}")) { _ in }
+    }
+
+    /// 交出凑好的整句；还剩没说完的半句，接着灰字显示
+    private func emit(_ pieces: [SentenceJoiner.Piece], showRest: Bool) {
+        for p in pieces {
+            onUpdate?(RecognitionUpdate(text: p.text, isFinal: true, start: p.start, end: p.end))
+        }
+        if (showRest || !pieces.isEmpty) && !joiner.pending.isEmpty {
+            onUpdate?(RecognitionUpdate(text: joiner.pending, isFinal: false, start: joiner.start, end: joiner.end))
+        }
     }
 
     // MARK: 声音

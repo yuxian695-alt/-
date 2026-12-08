@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 
 enum CaptureError: LocalizedError {
     case noPermission, noUsageText, noInput, converter
@@ -46,11 +47,14 @@ final class BufferConverter {
 final class AudioCapture {
     static let segmentSeconds: Double = 300
 
-    private let engine = AVAudioEngine()
+    /// 系统的声音服务整个重启后（很少见），旧的引擎不能再用，要换一个新的：所以是 var。只在主线程换。
+    private var engine = AVAudioEngine()
     private let gain: GainControl
     private let fileConverter = BufferConverter()
     private let lock = NSLock()
     private var observers: [NSObjectProtocol] = []
+    private var configObserver: NSObjectProtocol?
+    private var started = false
 
     // 下面几个只在 lock 里读写
     private var file: AVAudioFile?
@@ -60,6 +64,10 @@ final class AudioCapture {
     private var seconds: Double = 0
     private var isPaused = false
     private var useAutoGain = true
+    /// 最后一次收到声音块（暂停时也收，只是不用）
+    private var lastBufferAt = Date.distantPast
+    /// 最后一次收到不全是 0 的声音（没暂停时）
+    private var lastSoundAt = Date.distantPast
 
     /// 在音频线程上调用
     var onBuffer: ((AVAudioPCMBuffer) -> Void)?
@@ -77,8 +85,22 @@ final class AudioCapture {
 
     var paused: Bool {
         get { lock.lock(); defer { lock.unlock() }; return isPaused }
-        set { lock.lock(); isPaused = newValue; lock.unlock() }
+        set {
+            lock.lock()
+            isPaused = newValue
+            if !newValue { lastSoundAt = Date() }      // 刚点继续：给麦克风一点时间，别马上算成“没声音”
+            lock.unlock()
+        }
     }
+
+    /// 多少秒没收到声音了：暂停时看有没有声音块进来，上课中看有没有不全是 0 的声音
+    var quietFor: Double {
+        lock.lock(); defer { lock.unlock() }
+        return Date().timeIntervalSince(isPaused ? lastBufferAt : lastSoundAt)
+    }
+
+    /// 声音引擎还在不在跑（主线程）
+    var engineRunning: Bool { engine.isRunning }
 
     /// 已经采集（不含暂停）的秒数，线程安全
     var elapsed: Double { lock.lock(); defer { lock.unlock() }; return seconds }
@@ -115,9 +137,11 @@ final class AudioCapture {
             openSegment(0)
             lock.unlock()
         }
+        lock.withLock { lastBufferAt = Date(); lastSoundAt = Date() }
         try installTap()
         engine.prepare()
         try engine.start()
+        started = true
         observe()
     }
 
@@ -141,7 +165,9 @@ final class AudioCapture {
     }
 
     private func handle(_ buffer: AVAudioPCMBuffer) {
+        let now = Date()
         lock.lock()
+        lastBufferAt = now
         let skip = isPaused
         let agc = useAutoGain
         lock.unlock()
@@ -161,6 +187,7 @@ final class AudioCapture {
         onBuffer?(buffer)
 
         lock.lock()
+        if peak > 0 || buffer.floatChannelData == nil { lastSoundAt = now }
         seconds += duration
         if let file, let converted = try? fileConverter.convert(buffer, to: file.processingFormat) {
             try? file.write(from: converted)
@@ -181,13 +208,42 @@ final class AudioCapture {
                 self.onInterrupted?("被系统打断（例如来电或 Siri），结束后会自动接着听。")
             }
         })
-        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            self?.restart()
+        // 系统的声音服务整个重启了：旧引擎作废，换一个新的再接上
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.started else { return }
+            self.engine = AVAudioEngine()
+            self.observeConfiguration()
+            self.restart()
         })
+        // 从别的 App 切回来：休息时麦克风可能被占用后停了，回来先检查一遍
+        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.ensureRunning()
+        })
+        observeConfiguration()
     }
 
-    /// 来电结束、插拔耳机后：重新接上麦克风。
-    private func restart() {
+    private func observeConfiguration() {
+        if let o = configObserver { NotificationCenter.default.removeObserver(o) }
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            self?.restart()
+        }
+    }
+
+    /// 点“继续”、App 回到前台时（主线程）：麦克风其实已经停了，就重新接上。
+    /// 休息时别的 App 用过声音，系统停掉了我们的麦克风，却不一定通知“用完了”——1.4 就是这样继续后录不到声音。
+    /// 返回 false = 重新接也没接上（声音还被别的 App 占着）。
+    @discardableResult
+    func ensureRunning() -> Bool {
+        guard started else { return true }
+        let since = lock.withLock { Date().timeIntervalSince(lastBufferAt) }
+        guard MicWatchdog.needsRestartOnResume(sinceLastBuffer: since, running: engine.isRunning) else { return true }
+        return restart(report: false)
+    }
+
+    /// 来电结束、插拔耳机、麦克风停了以后（主线程）：重新接上麦克风。
+    @discardableResult
+    func restart(report: Bool = true) -> Bool {
+        guard started else { return false }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         do {
@@ -196,14 +252,20 @@ final class AudioCapture {
             try installTap()
             engine.prepare()
             try engine.start()
+            lock.withLock { lastBufferAt = Date(); lastSoundAt = Date() }
+            return true
         } catch {
-            onInterrupted?("麦克风重新连接失败：\(error.localizedDescription)。请点“暂停”再“继续”。")
+            if report { onInterrupted?("麦克风重新连接失败：\(error.localizedDescription)。会自动再试；也可以点“暂停”再“继续”。") }
+            return false
         }
     }
 
     func stop() {
+        started = false
         for o in observers { NotificationCenter.default.removeObserver(o) }
         observers.removeAll()
+        if let o = configObserver { NotificationCenter.default.removeObserver(o) }
+        configObserver = nil
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         lock.lock()

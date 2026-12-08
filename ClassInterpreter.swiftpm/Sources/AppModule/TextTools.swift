@@ -121,6 +121,32 @@ public enum TextTools {
     }
 
     private static let koreanEnds: [String] = ["다", "요", "죠", "까"]
+    /// 以 다/요 结尾、但不是句尾的常见词：名词（수요 需求、필요、중요、주요、개요…）和助词（…보다 比、…마다 每）
+    private static let notKoreanEnds: [String] = ["수요", "필요", "중요", "주요", "개요", "소요", "강요", "바다", "보다", "마다"]
+
+    /// 这个词是不是韩语的一句话结尾：…다 / …요 / …죠 / …까。
+    /// “…니까”（보니까、하니까、그러니까 = 因为…所以）多半是半句话，不算；
+    /// 只有 합니까、입니까 这种（“니”前面的字带 ㅂ 收音）是敬语问句，算。
+    public static func endsKoreanSentence(_ word: String) -> Bool {
+        guard word.count >= 2, koreanEnds.contains(where: { word.hasSuffix($0) }) else { return false }
+        if notKoreanEnds.contains(where: { word.hasSuffix($0) }) { return false }
+        if word.hasSuffix("니까") {
+            let chars = Array(word)
+            guard chars.count >= 3, let v = chars[chars.count - 3].unicodeScalars.first?.value,
+                  (0xAC00...0xD7A3).contains(v) else { return false }
+            return (v - 0xAC00) % 28 == 17      // 收音是 ㅂ
+        }
+        return true
+    }
+
+    /// 这段话看起来已经说完一句了：以句号问号结尾，或者最后一个词是韩语句尾。
+    public static func looksComplete(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard let last = t.last else { return false }
+        if enders.contains(last) { return true }
+        let word = t.split(separator: " ").last.map(String.init) ?? t
+        return endsKoreanSentence(word)
+    }
 
     /// 一段还在说的话里，最后一个“这句话说完了”的位置（第几个字符之后）。前面那段至少 minLetters 个字。
     /// 看句号问号，也看韩语句尾（…다 / …요 / …죠 / …까 后面已经接着说下一个词）。
@@ -139,8 +165,7 @@ public enum TextTools {
                 // “3.5” 这种数字里的点不算；后面是空格、结尾或中日韩文字才算
                 if let n = next { boundary = n == " " || (!n.isASCII && isLetter(n)) } else { boundary = true }
             } else if next == " ", i - wordStart >= 1 {
-                let word = String(chars[wordStart...i])
-                boundary = koreanEnds.contains { word.hasSuffix($0) }
+                boundary = endsKoreanSentence(String(chars[wordStart...i]))
             }
             if boundary && letters >= minLetters && i + 1 <= limit { best = i + 1 }
             if ch == " " { wordStart = i + 1 }
@@ -213,6 +238,83 @@ public enum TextTools {
     }
 }
 
+/// 云端识别（Deepgram）老师一停顿（0.4 秒）就交一小块定稿，常常是半句话；1.4 直接把小块当一句，
+/// 字幕就会从一句话的中间断开。这里把小块拼起来，按完整的句子交出去：
+/// - 看到句号问号、韩语句尾（…다 / …요 / …죠 / …까，后面又接着说了），就在那里切；
+/// - 老师停顿时，手上这段如果已经像一句说完的话，也交出去；
+/// - 老师 idleSeconds 秒没再出声，手上的全部交出去（不让一句话一直挂着）；
+/// - 一直讲到 maxLetters 个字还没句尾，就在一个空格处切（每段至少一半）。
+/// 时间按字数比例分给切出来的每一段。
+public struct SentenceJoiner {
+    public struct Piece: Equatable {
+        public let text: String
+        public let start: Double?
+        public let end: Double?
+    }
+
+    /// 已经听写好、还没凑成整句的部分（上课页灰字显示）
+    public private(set) var pending = ""
+    public private(set) var start: Double?
+    public private(set) var end: Double?
+    private var lastHeard: Double = 0
+    public var maxLetters: Int
+    public var idleSeconds: Double
+    public var minLetters: Int
+
+    public init(maxLetters: Int = 140, idleSeconds: Double = 3.0, minLetters: Int = 8) {
+        self.maxLetters = maxLetters
+        self.idleSeconds = idleSeconds
+        self.minLetters = minLetters
+    }
+
+    /// 引擎的临时结果里有字：老师还在说，不算停下来
+    public mutating func heard(at now: Double) { lastHeard = now }
+
+    /// 收到一小块定稿（pause = 引擎说老师停顿了）。返回凑成的整句（可能没有，也可能好几段）。
+    public mutating func add(_ chunk: String, start s: Double?, end e: Double?, pause: Bool, at now: Double) -> [Piece] {
+        let c = chunk.trimmingCharacters(in: .whitespaces)
+        var out: [Piece] = []
+        if !c.isEmpty {
+            if pending.isEmpty { start = s }
+            end = e ?? end
+            pending = pending.isEmpty ? c : pending + " " + c
+            lastHeard = now
+        }
+        if let cut = TextTools.lastSentenceEnd(pending, minLetters: minLetters) { out += take(cut) }
+        if pause, !pending.isEmpty, TextTools.looksComplete(pending) { out += take(pending.count) }
+        if TextTools.letterCount(pending) > maxLetters {
+            out += take(TextTools.lastWordBreak(pending, minLetters: maxLetters / 2) ?? pending.count)
+        }
+        return out
+    }
+
+    /// 定时调用：老师 idleSeconds 秒没再出声，手上的话全部交出去
+    public mutating func idle(at now: Double) -> [Piece] {
+        guard !pending.isEmpty, now - lastHeard >= idleSeconds else { return [] }
+        return take(pending.count)
+    }
+
+    /// 下课：全部交出去
+    public mutating func flush() -> [Piece] {
+        pending.isEmpty ? [] : take(pending.count)
+    }
+
+    private mutating func take(_ n: Int) -> [Piece] {
+        let chars = Array(pending)
+        let piece = String(chars.prefix(n)).trimmingCharacters(in: .whitespaces)
+        let rest = String(chars.dropFirst(n)).trimmingCharacters(in: .whitespaces)
+        var cut: Double?
+        if let s = start, let e = end {
+            let total = max(1, TextTools.letterCount(pending))
+            cut = s + (e - s) * Double(TextTools.letterCount(piece)) / Double(total)
+        }
+        let out = Piece(text: piece, start: start, end: rest.isEmpty ? end : cut)
+        pending = rest
+        if rest.isEmpty { start = nil; end = nil } else { start = cut }
+        return TextTools.letterCount(piece) > 0 ? [out] : []
+    }
+}
+
 /// 识别引擎有时要等老师停很久才“定稿”。这里看“正在说”的文字：开头那部分已经 1 秒没变、
 /// 而且到了句尾，就先把它当成一句定下来去翻译，不用干等。引擎真正定稿时，再把已经切走的部分去掉。
 public struct SoftCommitter {
@@ -222,10 +324,13 @@ public struct SoftCommitter {
     private var lastChange: Double = 0
     public var stableFor: Double
     public var pauseFor: Double
+    /// 停下来时手上还是半句话（没有句号、不是韩语句尾）：多等一会儿，老师常常想一下接着说
+    public var halfPauseFor: Double
 
-    public init(stableFor: Double = 1.0, pauseFor: Double = 1.3) {
+    public init(stableFor: Double = 1.0, pauseFor: Double = 1.3, halfPauseFor: Double = 3.0) {
         self.stableFor = stableFor
         self.pauseFor = pauseFor
+        self.halfPauseFor = halfPauseFor
     }
 
     /// 收到一版临时结果（t 是秒）。返回这次要先定下来的一句（可能没有）和剩下还在说的部分。
@@ -249,9 +354,11 @@ public struct SoftCommitter {
         return (piece, rest)
     }
 
-    /// 定时调用：老师停下来超过 pauseFor 秒，引擎却还没定稿，就把还在显示的那段整个定下来。
+    /// 定时调用：老师停下来超过 pauseFor 秒（还是半句话就等 halfPauseFor 秒），引擎却还没定稿，
+    /// 就把还在显示的那段整个定下来。
     public mutating func idle(at t: Double) -> String? {
-        guard TextTools.letterCount(lastRest) >= 2, t - lastChange >= pauseFor else { return nil }
+        let wait = TextTools.looksComplete(lastRest) ? pauseFor : halfPauseFor
+        guard TextTools.letterCount(lastRest) >= 2, t - lastChange >= wait else { return nil }
         let piece = lastRest
         committed = committed.isEmpty ? piece : committed + " " + piece
         lastRest = ""

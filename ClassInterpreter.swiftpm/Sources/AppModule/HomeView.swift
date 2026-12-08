@@ -452,7 +452,7 @@ enum AppInfo {
     static var version: String {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-        return v.isEmpty ? "1.4" : (b.isEmpty ? v : "\(v)（\(b)）")
+        return v.isEmpty ? "1.4.2" : (b.isEmpty ? v : "\(v)（\(b)）")
     }
 }
 
